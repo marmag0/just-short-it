@@ -1,20 +1,54 @@
 package link_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/marmag0/just-short-it/services/shortener/link"
+	"github.com/redis/go-redis/v9"
 )
 
 const target = "https://example.com/target"
 
-func serve(suffix string) *httptest.ResponseRecorder {
+type cacheHook map[string]string
+
+func (cacheHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (cacheHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (cache cacheHook) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
+	return func(_ context.Context, cmd redis.Cmder) error {
+		switch cmd := cmd.(type) {
+		case *redis.StringCmd:
+			value, ok := cache[cmd.Args()[1].(string)]
+			if !ok {
+				return redis.Nil
+			}
+			cmd.SetVal(value)
+		case *redis.StatusCmd:
+			cache[cmd.Args()[1].(string)] = cmd.Args()[2].(string)
+		default:
+			return fmt.Errorf("unexpected Redis command %q", cmd.Name())
+		}
+		return nil
+	}
+}
+
+func serve(suffix string, cache cacheHook) *httptest.ResponseRecorder {
+	client := redis.NewClient(&redis.Options{})
+	defer client.Close()
+	client.AddHook(cache)
+
 	srv := &link.Server{
-		Base:  "short.test",
-		Links: map[string]string{"known": target},
+		Base:        "short.test",
+		Links:       map[string]string{"known": target, "incomplete": "example.com/target"},
+		RedisClient: client,
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/"+suffix, nil)
@@ -25,7 +59,8 @@ func serve(suffix string) *httptest.ResponseRecorder {
 }
 
 func TestHandleLinkRedirect(t *testing.T) {
-	rec := serve("known")
+	cache := cacheHook{}
+	rec := serve("known", cache)
 
 	// Permanent redirects get cached by clients, so later clicks would skip telemetry.
 	if rec.Code != http.StatusFound && rec.Code != http.StatusTemporaryRedirect {
@@ -34,27 +69,40 @@ func TestHandleLinkRedirect(t *testing.T) {
 	if got := rec.Header().Get("Location"); got != target {
 		t.Errorf("Location = %q, want %q", got, target)
 	}
+	if got := cache["known"]; got != target {
+		t.Errorf("cache entry = %q, want %q", got, target)
+	}
 }
 
 func TestHandleLinkNotFound(t *testing.T) {
 	tests := []struct {
-		name   string
-		suffix string
+		name         string
+		suffix       string
+		cachedTarget string
 	}{
-		{"unknown link", "unknown"},
-		{"too short", "ab"},
-		{"too long", strings.Repeat("a", 33)},
-		{"disallowed character", "kno-wn"},
+		{"unknown link", "unknown", ""},
+		{"too short", "ab", ""},
+		{"too long", strings.Repeat("a", 33), ""},
+		{"disallowed character", "kno-wn", ""},
+		{"target without scheme", "incomplete", ""},
+		{"cached target without scheme", "known", "example.com/target"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := serve(tt.suffix)
+			cache := cacheHook{}
+			if tt.cachedTarget != "" {
+				cache[tt.suffix] = tt.cachedTarget
+			}
+			rec := serve(tt.suffix, cache)
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("status = %d, want %d", rec.Code, http.StatusNotFound)
 			}
 			if got := rec.Header().Get("Location"); got != "" {
 				t.Errorf("Location = %q, want none", got)
+			}
+			if got := cache[tt.suffix]; got != tt.cachedTarget {
+				t.Errorf("cache entry = %q, want %q", got, tt.cachedTarget)
 			}
 		})
 	}

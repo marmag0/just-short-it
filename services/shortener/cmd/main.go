@@ -18,7 +18,8 @@ import (
 
 // Demo purposes only (for now)
 var linkDb map[string]string = map[string]string{
-	"test":      "https://akamai.com",
+	"test1":     "https://akamai.com",
+	"test2":     "agh.edu.pl",
 	"cyberwave": "https://cyberwave.agh.edu.pl",
 }
 

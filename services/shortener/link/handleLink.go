@@ -22,9 +22,8 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// 1. Initial short link format validation
-	ok, reason := InitialLinkValid(link)
-	if !ok {
-		slog.Error("invalid short link: "+reason, "outcome", "invalid_link", "status_code", http.StatusNotFound, "link", fullLink)
+	if ok, reason := InitialLinkValid(link); !ok {
+		slog.Error("invalid short link: "+reason, "outcome", "invalid_short_link", "status_code", http.StatusNotFound, "link", fullLink)
 		http.NotFound(w, r)
 		return
 	}
@@ -44,7 +43,7 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		cached = true
 	}
 
-	// 3. Checking if short link exists in PostgreSQL database
+	// 3. Checking if short link exists in PostgreSQL database <-- PostgreSQL DB to be added
 	var target string
 	if !cached {
 		// DEMO: checking if short link exists (in mock database)
@@ -58,17 +57,24 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		target = val
 	}
 
-	// 4. Updating Redis cache entry <-- caching time to be defined
+	// 4. Extra target link validation
+	if ok, reason := ValidateURL(target); !ok {
+		slog.Error("invalid target link: "+reason, "outcome", "invalid_target_link", "status_code", http.StatusNotFound, "link", fullLink, "target", target)
+		http.NotFound(w, r)
+		return
+	}
+
+	// 5. Updating Redis cache entry <-- caching time to be defined
 	if err := s.RedisClient.Set(ctx, link, target, time.Hour).Err(); err != nil {
 		slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
 	} else {
-		slog.Info("link successfully cached", "link", fullLink, "target", target)
+		slog.Debug("link successfully cached", "link", fullLink, "target", target)
 	}
 
-	// 5. Saving telemetry data
+	// 6. Saving telemetry data
 	// ...
 
-	// 6. Redirecting
+	// 7. Redirecting
 	http.Redirect(w, r, target, http.StatusFound)
 	slog.Info("redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target)
 }

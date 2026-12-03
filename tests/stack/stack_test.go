@@ -212,7 +212,7 @@ func TestStack(t *testing.T) {
 		target  string
 	}{
 		{demoLink, http.StatusFound, "redirected", "redirected successfully", "https://akamai.com"},
-		{"invalid!", http.StatusNotFound, "invalid_link", "invalid short link: disallowed characters", ""},
+		{"invalid!", http.StatusNotFound, "invalid_short_link", "invalid short link: disallowed characters", ""},
 		{"missinglink", http.StatusNotFound, "non_exist", "short link doesn't exist", ""},
 	} {
 		t.Run(tt.outcome, func(t *testing.T) {
