@@ -17,6 +17,7 @@ services:
     restart: unless-stopped
     environment:
       SHORTENER_PORT: ${SHORTENER_PORT:?Set SHORTENER_PORT in .env}
+      BASE_URL: ${BASE_URL:?Set BASE_URL in .env}
       REDIS_URL: redis:6379
       REDIS_PASSWD: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
     ports:

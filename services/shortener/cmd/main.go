@@ -16,7 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-var base string = "cyberwav.ee"
+// Demo purposes only (for now)
 var linkDb map[string]string = map[string]string{
 	"test":      "https://akamai.com",
 	"cyberwave": "https://cyberwave.agh.edu.pl",
@@ -46,6 +46,12 @@ func main() {
 		os.Exit(1)
 	}
 	addr := fmt.Sprintf(":%s", port)
+
+	base := os.Getenv("BASE_URL")
+	if base == "" {
+		slog.Error("", "msg", "BASE_URL is not set in the environment or .env")
+		os.Exit(1)
+	}
 
 	redisAddr := os.Getenv("REDIS_URL")
 	if redisAddr == "" {

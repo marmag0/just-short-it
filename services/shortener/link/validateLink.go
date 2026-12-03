@@ -17,3 +17,5 @@ func InitialLinkValid(link string) (bool, string) {
 
 	return true, ""
 }
+
+// func TargetValidation...
