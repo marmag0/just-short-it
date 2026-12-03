@@ -15,6 +15,9 @@ import (
 	"github.com/marmag0/just-short-it/services/shortener/link"
 )
 
+var base string = "cyberwav.ee"
+var linkDb map[string]string = map[string]string{"test": "https://akamai.com"}
+
 func main() {
 	port := os.Getenv("SHORTENER_PORT")
 	if port == "" {
@@ -24,12 +27,12 @@ func main() {
 		slog.Error("SHORTENER_PORT is not set in the environment or .env")
 		os.Exit(1)
 	}
-	base := "cyberwav.ee"
+
 	addr := fmt.Sprintf(":%s", port)
 
 	srv := &link.Server{
 		Base:  base,
-		Links: map[string]string{"test": "https://akamai.com"},
+		Links: linkDb,
 	}
 
 	mux := http.NewServeMux()
