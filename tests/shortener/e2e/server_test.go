@@ -23,7 +23,7 @@ import (
 
 // The demo link hardcoded in main.go.
 const (
-	demoLink   = "test"
+	demoLink   = "test1"
 	demoTarget = "https://akamai.com"
 )
 

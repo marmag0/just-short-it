@@ -10,11 +10,31 @@ step "Containers"
 services=$(compose config --services)
 for service in $services; do
 	state=$(compose ps --all --format '{{.State}}' "$service")
-	if [ "$state" = running ]; then
+	case $service:$state in
+	db:running)
+		health=$(compose ps --format '{{.Health}}' "$service")
+		if [ "$health" = healthy ]; then
+			ok "$service is healthy"
+		else
+			err "$service is ${health:-missing a health status}"
+		fi
+		;;
+	db-migrator:exited)
+		exit_code=$(compose ps --all --format '{{.ExitCode}}' "$service")
+		if [ "$exit_code" = 0 ]; then
+			ok "$service completed successfully"
+		else
+			err "$service exited with code $exit_code"
+		fi
+		;;
+	db-migrator:running) err "$service is still running" ;;
+	*:running)
 		ok "$service is running"
-	else
+		;;
+	*)
 		err "$service is ${state:-not created}"
-	fi
+		;;
+	esac
 done
 
 # A service that has just started gets a few seconds to answer.

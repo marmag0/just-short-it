@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -36,32 +35,14 @@ func main() {
 	})))
 
 	// Getting environment variables
-	port := os.Getenv("SHORTENER_PORT")
-	if port == "" {
-		port = envFileValue(".env", "SHORTENER_PORT")
-	}
-	if port == "" {
-		slog.Error("SHORTENER_PORT is not set in the environment or .env")
-		os.Exit(1)
-	}
+	port := mustGetEnv("SHORTENER_PORT")
 	addr := fmt.Sprintf(":%s", port)
 
-	base := os.Getenv("BASE_URL")
-	if base == "" {
-		slog.Error("BASE_URL is not set in the environment or .env")
-		os.Exit(1)
-	}
+	base := mustGetEnv("BASE_URL")
 
-	redisAddr := os.Getenv("REDIS_URL")
-	if redisAddr == "" {
-		slog.Error("REDIS_URL is not set in the environment or .env")
-		os.Exit(1)
-	}
-	redisPassword := os.Getenv("REDIS_PASSWD")
-	if redisPassword == "" {
-		slog.Error("REDIS_PASSWD is not set in the environment or .env")
-		os.Exit(1)
-	}
+	redisAddr := mustGetEnv("REDIS_URL")
+	redisPassword := mustGetEnv("REDIS_PASSWD")
+
 	redisClient := redis.NewClient(&redis.Options{
 		Addr:     redisAddr,
 		Password: redisPassword,
@@ -117,16 +98,12 @@ func main() {
 	slog.Info("server stopped cleanly")
 }
 
-// envFileValue returns the value of key from a KEY=value file such as the root .env.
-func envFileValue(path, key string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
+// mustGetEnv returns the value of key from the environment
+func mustGetEnv(key string) string {
+	value := os.Getenv(key)
+	if value == "" {
+		slog.Error(fmt.Sprintf("%s is not set in the environment", key))
+		os.Exit(1)
 	}
-	for line := range strings.Lines(string(data)) {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
-			return value
-		}
-	}
-	return ""
+	return value
 }

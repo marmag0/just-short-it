@@ -127,13 +127,13 @@ Loki retains logs for 28 days.
 
 # Deployment
 
-Copy `.env.example` to `.env` and fill it in. Set `REDIS_PASSWD` and `GRAFANA_ADMIN_PASSWD` in both environments. Production requires passwords that differ from the examples and a Cloudflare tunnel token.
+Copy `.env.example` to `.env` and fill it in. Set `DB_NAME`, `DB_USER` and `DB_PASSWD` before the first PostgreSQL start. Set `REDIS_PASSWD` and `GRAFANA_ADMIN_PASSWD` in both environments. Production requires passwords that differ from the examples and a Cloudflare tunnel token.
 
 | Development   | Production             | Role                                                                   |
 | ------------- | ---------------------- | ---------------------------------------------------------------------- |
-| `make dev`    | `make prod`            | Checks prerequisites and starts the stack                              |
-| `make status` | `make status ENV=prod` | Checks that the containers run and that `shortener` and Grafana answer   |
-| `make update` | `make update ENV=prod` | Pulls the latest commit and deploys it                                 |
+| `make dev`    | `make prod`            | Checks prerequisites, applies PostgreSQL migrations and starts the stack |
+| `make status` | `make status ENV=prod` | Checks the stack, database health and migration result                   |
+| `make update` | `make update ENV=prod` | Pulls the latest commit and deploys it with migrations                   |
 | `make down`   | `make down ENV=prod`   | Stops the stack. Add `VOLUME=1` to also remove its volumes              |
 
 Development uses `docker-compose.dev.yml` and the `just-short-it-dev` Compose project. Production uses `docker-compose.prod.yml` and keeps the `just-short-it` project and its existing volumes. Production commands include the `cloudflared` tunnel. Use `ENV=prod` in place of `TUNNEL=1` for `status` and `update`.

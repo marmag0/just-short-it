@@ -27,7 +27,7 @@
 - **Go** (`services/`, `cli/`, `tests/`): Format with `gofmt` and lint with `go vet`. Prefer the standard library and do not add linters or dependencies without a clear need.
 - **Whitespace and line breaks**:
   - Use blank lines purposefully to separate logical units, not randomly.
-  - SQL migrations (`services/db/*/migrations/`):
+  - SQL migrations (`services/db/migrations/` and `services/db/clickhouse/migrations/`):
     - File naming follows a two-digit prefix and camelCase name (e.g. `01_createUrlsTable.sql`, `02_addTelemetryEvents.sql`).
     - Add a blank line immediately after `-- migrate:up` and `-- migrate:down`.
     - Group distinct logical blocks with a single blank line (e.g. between `DO $$ ... $$;` blocks, `GRANT` statements, and `ALTER DEFAULT PRIVILEGES`).
@@ -63,7 +63,7 @@
 - `cli/`: Go link management CLI (create, list, edit, and disable links, generate QR codes). Talks to the management API with a per-person API key.
 - `services/db/`: Centralized database directory. It is not a Go service and does not follow the `cmd/` and `deploy/` convention:
   - `services/db/postgres/init/`: Container bootstrap scripts (e.g. application user creation).
-  - `services/db/postgres/migrations/`: `dbmate` SQL migrations for links and API keys.
+  - `services/db/migrations/`: `dbmate` SQL migrations for PostgreSQL.
   - `services/db/clickhouse/migrations/`: `dbmate` SQL migrations for click events.
   - Schema snapshot generation is disabled (no `schema.sql`).
 - `services/grafana/`, `services/loki/`, `services/alloy/`: Observability stack configuration, mounted read-only into the containers. `services/grafana/provisioning/` configures the Loki datasource and Logs Drilldown. Like `services/db/`, these are not Go services and do not follow the `cmd/` and `deploy/` convention.

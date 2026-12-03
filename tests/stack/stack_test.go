@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +18,7 @@ import (
 )
 
 // The demo link hardcoded in main.go.
-const demoLink = "test"
+const demoLink = "test1"
 
 // freePort returns a host port nothing listens on, so the stack does not collide with a running one.
 func freePort(t *testing.T) string {
@@ -111,6 +113,9 @@ func TestStack(t *testing.T) {
 	for _, key := range portKeys(env) {
 		env[key] = freePort(t)
 	}
+	env["DB_NAME"] = "stack_db"
+	env["DB_USER"] = "stack_user"
+	env["DB_PASSWD"] = "stack-test@:/?#%password"
 	env["REDIS_PASSWD"] = "stack-test-redis-password"
 	env["GRAFANA_ADMIN_PASSWD"] = "stack-test-password"
 	const project = "just-short-it-test"
@@ -252,4 +257,60 @@ func TestStack(t *testing.T) {
 	eventually(t, "shortener debug log in Loki", func() error {
 		return checkLoki(selector+` | level="DEBUG" | msg="cache miss"`, "cache miss", "time", "level", "msg", "link")
 	})
+
+	t.Run("PostgreSQL migrations", func(t *testing.T) {
+		checkPostgresMigrations(t, env, project)
+	})
+}
+
+func checkPostgresMigrations(t *testing.T, env map[string]string, project string) {
+	t.Helper()
+
+	query := func(statement string) string {
+		const psql = `PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAt -v ON_ERROR_STOP=1 -c "$1"`
+		out := run(t, compose(t, "dev", env, "-p", project, "exec", "-T", "db", "sh", "-ec", psql, "sh", statement))
+		return strings.TrimSpace(string(out))
+	}
+	const mockMigrationCount = `SELECT count(*) FROM schema_migrations WHERE version = '01'`
+	if got := query(mockMigrationCount); got != "1" {
+		t.Fatalf("mock migration count = %q, want 1 on startup", got)
+	}
+	if out, code := scriptInProject(t, "status.sh", env, project, "dev"); code != 0 || !strings.Contains(out, "db-migrator completed successfully") {
+		t.Fatalf("status after migrations = %d\n%s", code, out)
+	}
+	run(t, compose(t, "dev", env, "-p", project, "up", "--detach", "shortener"))
+	if got := query(mockMigrationCount); got != "1" {
+		t.Fatalf("mock migration count = %q, want 1 after another up", got)
+	}
+
+	dir := t.TempDir()
+	migrations := filepath.Join(dir, "migrations")
+	if err := os.CopyFS(migrations, os.DirFS(filepath.Join(root, "services/db/migrations"))); err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(dir, "compose.yml")
+	yaml := fmt.Sprintf("services:\n  db-migrator:\n    volumes:\n      - type: bind\n        source: %s\n        target: /migrations\n        read_only: true\n", strconv.Quote(migrations))
+	if err := os.WriteFile(override, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, compose(t, "dev", env, "-p", project, "stop", "shortener"))
+	if err := os.WriteFile(filepath.Join(migrations, "99_invalid.sql"), []byte("-- migrate:up\n\nINVALID SQL;\n\n\n-- migrate:down\n\nSELECT 1;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := compose(t, "dev", env, "-p", project, "-f", override, "up", "--detach", "shortener").CombinedOutput(); err == nil {
+		t.Fatalf("Compose accepted an invalid migration:\n%s", out)
+	}
+	if out := run(t, compose(t, "dev", env, "-p", project, "ps", "--status", "running", "-q", "shortener")); len(out) != 0 {
+		t.Fatal("shortener started after a failed migration")
+	}
+	if got := query(`SELECT count(*) FROM schema_migrations WHERE version = '99'`); got != "0" {
+		t.Fatalf("invalid migration count = %q, want 0", got)
+	}
+	exitCode := strings.TrimSpace(string(run(t, compose(t, "dev", env, "-p", project, "ps", "--all", "--format", "{{.ExitCode}}", "db-migrator"))))
+	if n, err := strconv.Atoi(exitCode); err != nil || n == 0 {
+		t.Fatalf("db-migrator exit code = %q, want nonzero", exitCode)
+	}
+	if out, code := scriptInProject(t, "status.sh", env, project, "dev"); code != 1 || !strings.Contains(out, "db-migrator exited with code "+exitCode) {
+		t.Fatalf("status after invalid migration = %d\n%s", code, out)
+	}
 }

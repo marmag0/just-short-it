@@ -28,12 +28,62 @@ services:
       observability.logs: "true"
     logging: *default-logging
     depends_on:
+      db:
+        condition: service_healthy
       redis:
         condition: service_healthy
+      db-migrator:
+        condition: service_completed_successfully
+
+  # ----- DB stack - POSTGRESQL -----
+  db:
+    image: postgres:19-alpine
+    hostname: db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:?Set DB_NAME in .env}
+      POSTGRES_USER: ${DB_USER:?Set DB_USER in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWD:?Set DB_PASSWD in .env}
+    networks:
+      - db
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+
+  db-migrator:
+    image: amacneil/dbmate:2.38.2
+    environment:
+      DATABASE_URL: postgres://db:5432/${DB_NAME:?Set DB_NAME in .env}?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /migrations
+      DBMATE_NO_DUMP_SCHEMA: "true"
+      PGUSER: ${DB_USER:?Set DB_USER in .env}
+      PGPASSWORD: ${DB_PASSWD:?Set DB_PASSWD in .env}
+    command: ["up"]
+    networks:
+      - db
+    volumes:
+      - type: bind
+        source: ./services/db/migrations
+        target: /migrations
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *default-logging
 
   # ----- DB stack - REDIS -----
   redis:
-    image: redis:8.12
+    image: redis:8.12-alpine
     hostname: redis
     restart: unless-stopped
     environment:
@@ -118,6 +168,7 @@ services:
       - loki
 
 volumes:
+  db-data:
   redis-data:
   grafana-data:
   loki-data:
