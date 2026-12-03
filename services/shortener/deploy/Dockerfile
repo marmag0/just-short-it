@@ -1,7 +1,8 @@
 FROM golang:1.27.4-alpine AS build
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
 COPY services/shortener ./services/shortener
+RUN go mod download
 RUN CGO_ENABLED=0 go build -o /shortener ./services/shortener/cmd
 
 FROM scratch

@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // The demo link hardcoded in main.go.
@@ -74,6 +76,54 @@ func freePort(t *testing.T) string {
 	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 }
 
+// redisEnv starts Redis for the test and returns the Shortener's environment.
+func redisEnv(t *testing.T) []string {
+	t.Helper()
+
+	if err := exec.Command("docker", "info").Run(); err != nil {
+		t.Skipf("Docker is not available: %v", err)
+	}
+
+	const password = "e2e-test-redis-password"
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), "docker", "create", "--publish", "127.0.0.1::6379", "redis:8.12", "redis-server", "--requirepass", password)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("creating Redis: %v\n%s", err, stderr.String())
+	}
+	container := strings.TrimSpace(string(out))
+	t.Cleanup(func() {
+		if out, err := exec.Command("docker", "rm", "--force", "--volumes", container).CombinedOutput(); err != nil {
+			t.Errorf("removing Redis: %v\n%s", err, out)
+		}
+	})
+	if out, err := exec.CommandContext(t.Context(), "docker", "start", container).CombinedOutput(); err != nil {
+		t.Fatalf("starting Redis: %v\n%s", err, out)
+	}
+
+	out, err = exec.CommandContext(t.Context(), "docker", "port", container, "6379/tcp").CombinedOutput()
+	if err != nil {
+		t.Fatalf("finding Redis port: %v\n%s", err, out)
+	}
+	addr := strings.TrimSpace(string(out))
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: password, ContextTimeoutEnabled: true})
+	defer rdb.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		err := rdb.Ping(ctx).Err()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("Redis is not ready: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return append(os.Environ(), "BASE_URL=https://example.com", "REDIS_URL="+addr, "REDIS_PASSWD="+password)
+}
+
 type server struct {
 	url  string
 	cmd  *exec.Cmd
@@ -86,9 +136,10 @@ type server struct {
 func startServer(t *testing.T) *server {
 	t.Helper()
 
+	env := redisEnv(t)
 	port := freePort(t)
 	cmd := exec.Command(binary)
-	cmd.Env = append(os.Environ(), "SHORTENER_PORT="+port)
+	cmd.Env = append(env, "SHORTENER_PORT="+port)
 	return start(t, cmd, port)
 }
 
@@ -261,7 +312,7 @@ func TestForcedShutdown(t *testing.T) {
 		if !errors.As(s.err, &exitErr) || exitErr.ExitCode() != 1 {
 			t.Errorf("shortener exited with %v, want exit status 1", s.err)
 		}
-		if !strings.Contains(s.logs.String(), `"msg":"forced server shutdown: context deadline exceeded"`) {
+		if !strings.Contains(s.logs.String(), `"msg":"forced server shutdown","err":"context deadline exceeded"`) {
 			t.Errorf("output does not report the forced shutdown:\n%s", s.logs.String())
 		}
 	case <-time.After(10 * time.Second):
@@ -270,6 +321,7 @@ func TestForcedShutdown(t *testing.T) {
 }
 
 func TestPortFromEnvFile(t *testing.T) {
+	env := redisEnv(t)
 	port := freePort(t)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SHORTENER_PORT="+port+"\n"), 0o644); err != nil {
@@ -279,7 +331,7 @@ func TestPortFromEnvFile(t *testing.T) {
 	// An empty SHORTENER_PORT counts as unset, so the port has to come from .env in the working directory.
 	cmd := exec.Command(binary)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "SHORTENER_PORT=")
+	cmd.Env = append(env, "SHORTENER_PORT=")
 	s := start(t, cmd, port)
 
 	resp := send(t, http.MethodGet, s.url+"/"+demoLink)
@@ -331,5 +383,19 @@ func TestMissingPort(t *testing.T) {
 }
 
 func TestInvalidPort(t *testing.T) {
-	failToStart(t, t.TempDir(), append(os.Environ(), "SHORTENER_PORT=not-a-port"), "server failed to start")
+	failToStart(t, t.TempDir(), append(redisEnv(t), "SHORTENER_PORT=not-a-port"), "server failed to start")
+}
+
+func TestMissingRedisConfig(t *testing.T) {
+	for _, key := range []string{"REDIS_URL", "REDIS_PASSWD"} {
+		t.Run(key, func(t *testing.T) {
+			env := append(os.Environ(), "SHORTENER_PORT=8080", "BASE_URL=https://example.com", "REDIS_URL=127.0.0.1:6379", "REDIS_PASSWD=unused", key+"=")
+			failToStart(t, t.TempDir(), env, key+" is not set")
+		})
+	}
+}
+
+func TestInvalidRedisPassword(t *testing.T) {
+	env := append(redisEnv(t), "SHORTENER_PORT=8080", "REDIS_PASSWD=wrong-password")
+	failToStart(t, t.TempDir(), env, "Redis connectivity check failed")
 }

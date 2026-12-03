@@ -1,48 +1,80 @@
 package link
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 type Server struct {
-	Base  string
-	Links map[string]string
+	Base        string
+	Links       map[string]string
+	RedisClient *redis.Client
 	// further args in future
 }
 
 func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	link := r.PathValue("link")
 	fullLink := s.Base + "/" + link
+	ctx := r.Context()
 
 	// 1. Initial short link format validation
-	ok, reason := InitialLinkValid(link)
-	if !ok {
-		slog.Warn("", "outcome", "invalid_link", "status_code", http.StatusNotFound, "link", fullLink, "msg", "invalid short link: "+reason)
+	if ok, reason := InitialLinkValid(link); !ok {
+		slog.Error("invalid short link: "+reason, "outcome", "invalid_short_link", "status_code", http.StatusNotFound, "link", fullLink)
 		http.NotFound(w, r)
 		return
 	}
 
-	// DEMO: checking if short link exists (in mock database)
-	var target string = s.Links[link]
-	if target == "" {
-		slog.Warn("", "outcome", "not_found", "status_code", http.StatusNotFound, "link", fullLink, "msg", "short link not found")
+	// 2. Checking if short link exists in Redis cache
+	var cached bool = false
+	val, err := s.RedisClient.Get(ctx, link).Result()
+	switch {
+	case errors.Is(err, redis.Nil):
+		slog.Debug("cache miss", "link", link)
+	case err != nil:
+		slog.Warn("cache retrieval failed due to an error", "link", link, "err", err.Error())
+	case val == "":
+		slog.Warn("cache value is an empty string, omitting", "link", link)
+	default:
+		slog.Debug("cache hit", "link", link)
+		cached = true
+	}
+
+	// 3. Checking if short link exists in PostgreSQL database <-- PostgreSQL DB to be added
+	var target string
+	if !cached {
+		// DEMO: checking if short link exists (in mock database)
+		target = s.Links[link]
+		if target == "" {
+			slog.Error("short link doesn't exist", "outcome", "non_exist", "status_code", http.StatusNotFound, "link", fullLink)
+			http.NotFound(w, r)
+			return
+		}
+	} else {
+		target = val
+	}
+
+	// 4. Extra target link validation
+	if ok, reason := ValidateURL(target); !ok {
+		slog.Error("invalid target link: "+reason, "outcome", "invalid_target_link", "status_code", http.StatusNotFound, "link", fullLink, "target", target)
 		http.NotFound(w, r)
 		return
 	}
 
-	// 2. Checking if short link existis in Redis cache
+	// 5. Updating Redis cache entry <-- caching time to be defined
+	if err := s.RedisClient.Set(ctx, link, target, time.Hour).Err(); err != nil {
+		slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
+	} else {
+		slog.Debug("link successfully cached", "link", fullLink, "target", target)
+	}
+
+	// 6. Saving telemetry data
 	// ...
 
-	// 3. Checking if short link exists in PostgreSQL database
-	// ...
-
-	// 4. Updating Redis cache entry
-	// ...
-
-	// 5. Saving telemetry data
-	// ...
-
+	// 7. Redirecting
 	http.Redirect(w, r, target, http.StatusFound)
-	slog.Info("", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target, "msg", "redirected successfuly")
+	slog.Info("redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target)
 }

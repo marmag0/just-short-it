@@ -41,3 +41,26 @@ func TestInitialLinkValid(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"https", "https://agh.edu.pl", true},
+		{"http", "http://example.com/path", true},
+		{"missing scheme", "agh.edu.pl", false},
+		{"unsupported scheme", "ftp://example.com", false},
+		{"missing hostname", "https:///path", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ok, reason := link.ValidateURL(tt.input)
+			if ok != tt.want || ok != (reason == "") {
+				t.Errorf("ValidateURL(%q) = %v, %q, want %v with a reason only for invalid URLs", tt.input, ok, reason, tt.want)
+			}
+		})
+	}
+}

@@ -1,5 +1,11 @@
 name: just-short-it
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   shortener:
     build:
@@ -11,17 +17,49 @@ services:
     restart: unless-stopped
     environment:
       SHORTENER_PORT: ${SHORTENER_PORT:?Set SHORTENER_PORT in .env}
+      BASE_URL: ${BASE_URL:?Set BASE_URL in .env}
+      REDIS_URL: redis:6379
+      REDIS_PASSWD: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
     ports:
       - "127.0.0.1:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}"
     networks:
+      - db
       - outbound
     labels:
       observability.logs: "true"
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *default-logging
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # ----- DB stack - REDIS -----
+  redis:
+    image: redis:8.12
+    hostname: redis
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${REDIS_PASSWD:?Set REDIS_PASSWD in .env}",
+        "--maxmemory",
+        "256mb",
+      ]
+    networks:
+      - db
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    logging: *default-logging
 
   # ----- observability stack - GRAFANA -----
   grafana:
@@ -31,7 +69,7 @@ services:
     environment:
       GF_SERVER_HTTP_PORT: ${GRAFANA_PORT:?Set GRAFANA_PORT in .env}
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWD:?Set GRAFANA_ADMIN_PASSWD in .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_PLUGINS_PREINSTALL_SYNC: grafana-lokiexplore-app@3.2.0
     ports:
@@ -41,6 +79,7 @@ services:
     volumes:
       - ./services/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana-data:/var/lib/grafana
+    logging: *default-logging
     depends_on:
       - loki
 
@@ -55,6 +94,7 @@ services:
     volumes:
       - ./services/loki/config.yml:/etc/loki/config.yml:ro
       - loki-data:/loki
+    logging: *default-logging
 
   # ----- observability stack - ALLOY -----
   alloy:
@@ -76,6 +116,7 @@ services:
       - ./services/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy-data:/var/lib/alloy/data
+    logging: *default-logging
     depends_on:
       - loki
 
@@ -95,6 +136,7 @@ services:
       - outbound
     secrets:
       - cloudflared_token
+    logging: *default-logging
     depends_on:
       - shortener
 
@@ -103,9 +145,11 @@ secrets:
     environment: CLOUDFLARE_TUNNEL_TOKEN
 
 volumes:
+  redis-data:
   grafana-data:
   loki-data:
   alloy-data:
 networks:
+  db:
   observability:
   outbound:
