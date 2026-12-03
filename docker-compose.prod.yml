@@ -17,7 +17,8 @@ services:
     restart: unless-stopped
     environment:
       SHORTENER_PORT: ${SHORTENER_PORT:?Set SHORTENER_PORT in .env}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis:6379
+      REDIS_PASSWD: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
     ports:
       - "127.0.0.1:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}"
     networks:
@@ -35,7 +36,18 @@ services:
     image: redis:8.12
     hostname: redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${REDIS_PASSWD:?Set REDIS_PASSWD in .env}",
+        "--maxmemory",
+        "256mb",
+      ]
     networks:
       - db
     volumes:
@@ -56,7 +68,7 @@ services:
     environment:
       GF_SERVER_HTTP_PORT: ${GRAFANA_PORT:?Set GRAFANA_PORT in .env}
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWD:?Set GRAFANA_ADMIN_PASSWD in .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_PLUGINS_PREINSTALL_SYNC: grafana-lokiexplore-app@3.2.0
     ports:

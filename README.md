@@ -127,7 +127,7 @@ Loki retains logs for 28 days.
 
 # Deployment
 
-Copy `.env.example` to `.env` and fill it in. Production requires a Cloudflare tunnel token and a Grafana password that differs from the example.
+Copy `.env.example` to `.env` and fill it in. Set `REDIS_PASSWD` and `GRAFANA_ADMIN_PASSWD` in both environments. Production requires passwords that differ from the examples and a Cloudflare tunnel token.
 
 | Development   | Production             | Role                                                                   |
 | ------------- | ---------------------- | ---------------------------------------------------------------------- |

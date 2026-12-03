@@ -111,13 +111,16 @@ func TestStack(t *testing.T) {
 	for _, key := range portKeys(env) {
 		env[key] = freePort(t)
 	}
-	env["GRAFANA_ADMIN_PASSWORD"] = "stack-test-password"
+	env["REDIS_PASSWD"] = "stack-test-redis-password"
+	env["GRAFANA_ADMIN_PASSWD"] = "stack-test-password"
 	const project = "just-short-it-test"
 
 	t.Cleanup(func() {
 		compose(t, "dev", env, "-p", project, "down", "--volumes", "--rmi", "local").Run()
 	})
-	run(t, compose(t, "dev", env, "-p", project, "up", "--detach", "--build"))
+	// Start Shortener before Alloy so it is available during Docker discovery.
+	run(t, compose(t, "dev", env, "-p", project, "up", "--detach", "--build", "shortener"))
+	run(t, compose(t, "dev", env, "-p", project, "up", "--detach"))
 
 	local := func(key string) string {
 		return "http://127.0.0.1:" + env[key]
@@ -127,7 +130,7 @@ func TestStack(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		req.SetBasicAuth(env["GRAFANA_ADMIN_USER"], env["GRAFANA_ADMIN_PASSWORD"])
+		req.SetBasicAuth(env["GRAFANA_ADMIN_USER"], env["GRAFANA_ADMIN_PASSWD"])
 		return http.DefaultClient.Do(req)
 	}
 
@@ -207,7 +210,7 @@ func TestStack(t *testing.T) {
 		msg     string
 		target  string
 	}{
-		{demoLink, http.StatusFound, "redirected", "redirected", "https://akamai.com"},
+		{demoLink, http.StatusFound, "redirected", "redirected successfuly", "https://akamai.com"},
 		{"invalid!", http.StatusNotFound, "invalid_link", "invalid short link: disallowed characters", ""},
 		{"missinglink", http.StatusNotFound, "not_found", "short link not found", ""},
 	} {

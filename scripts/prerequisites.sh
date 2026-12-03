@@ -60,7 +60,7 @@ for key in $(sed -n 's/^\([A-Z_]*\)=.*/\1/p' .env.example); do
 		esac
 		ports="$ports $value"
 		;;
-	*_PASSWORD | *_TOKEN)
+	*_PASSWD | *_TOKEN)
 		if [ -z "$value" ]; then
 			$secret "$key is empty"
 		elif [ "$value" = "$(env_value .env.example "$key")" ]; then

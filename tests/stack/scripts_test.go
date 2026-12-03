@@ -113,7 +113,8 @@ func TestPrerequisites(t *testing.T) {
 	// filled is a .env with every placeholder of .env.example replaced.
 	filled := func(change func(env map[string]string)) map[string]string {
 		env := exampleEnv(t)
-		env["GRAFANA_ADMIN_PASSWORD"] = "prerequisites-test-password"
+		env["REDIS_PASSWD"] = "prerequisites-test-redis-password"
+		env["GRAFANA_ADMIN_PASSWD"] = "prerequisites-test-password"
 		env["CLOUDFLARE_TUNNEL_TOKEN"] = "prerequisites-test-token"
 		if change != nil {
 			change(env)
@@ -131,14 +132,16 @@ func TestPrerequisites(t *testing.T) {
 	}{
 		{"dev without token", filled(func(env map[string]string) { delete(env, "CLOUDFLARE_TUNNEL_TOKEN") }), "dev", 0, green, "[+] prerequisites check successful"},
 		{"prod with token", filled(nil), "prod", 0, green, "[+] prerequisites check successful"},
-		{"dev placeholders", exampleEnv(t), "dev", 0, yellow, "[i] GRAFANA_ADMIN_PASSWORD still has the placeholder from .env.example"},
-		{"prod placeholders", exampleEnv(t), "prod", 1, red, "[!] GRAFANA_ADMIN_PASSWORD still has the placeholder from .env.example"},
+		{"dev placeholders", exampleEnv(t), "dev", 0, yellow, "[i] GRAFANA_ADMIN_PASSWD still has the placeholder from .env.example"},
+		{"prod placeholders", exampleEnv(t), "prod", 1, red, "[!] GRAFANA_ADMIN_PASSWD still has the placeholder from .env.example"},
+		{"prod Redis placeholder", filled(func(env map[string]string) { env["REDIS_PASSWD"] = exampleEnv(t)["REDIS_PASSWD"] }), "prod", 1, red, "[!] REDIS_PASSWD still has the placeholder from .env.example"},
 		{"prod without token", filled(func(env map[string]string) { env["CLOUDFLARE_TUNNEL_TOKEN"] = "" }), "prod", 1, red, "[!] CLOUDFLARE_TUNNEL_TOKEN is empty"},
 		{"no .env", nil, "dev", 1, red, "[!] .env is missing"},
 		{"missing port", filled(func(env map[string]string) { delete(env, "SHORTENER_PORT") }), "dev", 1, red, "[!] SHORTENER_PORT must be a port"},
 		{"invalid port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = "70000" }), "dev", 1, red, "[!] GRAFANA_PORT must be a port"},
 		{"reused port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = env["SHORTENER_PORT"] }), "dev", 1, red, "reuses port " + exampleEnv(t)["SHORTENER_PORT"]},
-		{"variable required by compose", filled(func(env map[string]string) { env["GRAFANA_ADMIN_PASSWORD"] = "" }), "dev", 1, red, "Set GRAFANA_ADMIN_PASSWORD in .env"},
+		{"missing Grafana password", filled(func(env map[string]string) { env["GRAFANA_ADMIN_PASSWD"] = "" }), "dev", 1, red, "Set GRAFANA_ADMIN_PASSWD in .env"},
+		{"missing Redis password", filled(func(env map[string]string) { env["REDIS_PASSWD"] = "" }), "dev", 1, red, "Set REDIS_PASSWD in .env"},
 	}
 
 	for _, tt := range tests {

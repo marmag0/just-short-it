@@ -3,11 +3,14 @@ package link
 import (
 	"log/slog"
 	"net/http"
+
+	"github.com/redis/go-redis/v9"
 )
 
 type Server struct {
-	Base  string
-	Links map[string]string
+	Base        string
+	Links       map[string]string
+	RedisClient *redis.Client
 	// further args in future
 }
 
@@ -23,6 +26,9 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 2. Checking if short link existis in Redis cache
+	// ...
+
 	// DEMO: checking if short link exists (in mock database)
 	var target string = s.Links[link]
 	if target == "" {
@@ -30,9 +36,6 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-
-	// 2. Checking if short link existis in Redis cache
-	// ...
 
 	// 3. Checking if short link exists in PostgreSQL database
 	// ...
