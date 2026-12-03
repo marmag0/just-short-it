@@ -18,7 +18,7 @@ func script(t *testing.T, name string, env map[string]string, args ...string) (s
 	if err := os.CopyFS(filepath.Join(dir, "scripts"), os.DirFS(filepath.Join(root, "scripts"))); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".env.example", "docker-compose.yml"} {
+	for _, name := range []string{".env.example", "docker-compose.dev.yml", "docker-compose.prod.yml"} {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
@@ -60,14 +60,17 @@ func TestMakeFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"down"}, "scripts/down.sh"},
-		{[]string{"down", "VOLUME=1"}, "scripts/down.sh --volumes"},
-		{[]string{"down", "VOLUME=0"}, "scripts/down.sh"},
-		{[]string{"status"}, "scripts/status.sh"},
-		{[]string{"status", "TUNNEL=1"}, "scripts/status.sh --tunnel"},
-		{[]string{"update"}, "scripts/update.sh"},
-		{[]string{"update", "TUNNEL=1"}, "scripts/update.sh --tunnel"},
-		{[]string{"update", "TUNNEL=0"}, "scripts/update.sh"},
+		{[]string{"dev"}, "scripts/deploy.sh dev"},
+		{[]string{"prod"}, "scripts/deploy.sh prod"},
+		{[]string{"down"}, `scripts/down.sh "dev"`},
+		{[]string{"down", "VOLUME=1"}, `scripts/down.sh "dev" --volumes`},
+		{[]string{"down", "VOLUME=0"}, `scripts/down.sh "dev"`},
+		{[]string{"down", "ENV=prod"}, `scripts/down.sh "prod"`},
+		{[]string{"down", "ENV=prod", "VOLUME=1"}, `scripts/down.sh "prod" --volumes`},
+		{[]string{"status"}, `scripts/status.sh "dev"`},
+		{[]string{"status", "ENV=prod"}, `scripts/status.sh "prod"`},
+		{[]string{"update"}, `scripts/update.sh "dev"`},
+		{[]string{"update", "ENV=prod"}, `scripts/update.sh "prod"`},
 	}
 
 	for _, tt := range tests {
@@ -77,6 +80,27 @@ func TestMakeFlags(t *testing.T) {
 			cmd.Dir = root
 			if got := strings.TrimSpace(string(run(t, cmd))); got != tt.want {
 				t.Errorf("make %s runs %q, want %q", strings.Join(tt.args, " "), got, tt.want)
+			}
+		})
+	}
+	for _, target := range []string{"status", "update"} {
+		t.Run(target+" TUNNEL=1", func(t *testing.T) {
+			cmd := exec.Command("make", "--dry-run", target, "TUNNEL=1")
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "ENV=prod") {
+				t.Errorf("make %s TUNNEL=1: error = %v, output = %q, want failure with ENV=prod guidance", target, err, out)
+			}
+		})
+	}
+}
+
+func TestInvalidScriptArguments(t *testing.T) {
+	for _, name := range []string{"deploy.sh", "down.sh", "prerequisites.sh", "status.sh", "update.sh"} {
+		t.Run(name, func(t *testing.T) {
+			for _, args := range [][]string{nil, {"staging"}, {"dev", "--volume"}, {"prod", "--volumes", "extra"}} {
+				if out, code := script(t, name, nil, args...); code != 2 || !strings.Contains(out, "usage:") {
+					t.Errorf("%s %v: exit code = %d, output = %q, want 2 and the usage", name, args, code, out)
+				}
 			}
 		})
 	}
@@ -100,26 +124,26 @@ func TestPrerequisites(t *testing.T) {
 	tests := []struct {
 		name  string
 		env   map[string]string
-		args  []string
+		stack string
 		code  int
 		color string
 		want  string // in the summary
 	}{
-		{"filled in", filled(nil), nil, 0, green, "[+] prerequisites check successful"},
-		{"filled in with tunnel", filled(nil), []string{"--tunnel"}, 0, green, "[+] prerequisites check successful"},
-		{"placeholders", exampleEnv(t), nil, 0, yellow, "[i] GRAFANA_ADMIN_PASSWORD still has the placeholder from .env.example"},
-		{"placeholders with tunnel", exampleEnv(t), []string{"--tunnel"}, 1, red, "[!] GRAFANA_ADMIN_PASSWORD still has the placeholder from .env.example"},
-		{"no token with tunnel", filled(func(env map[string]string) { env["CLOUDFLARE_TUNNEL_TOKEN"] = "" }), []string{"--tunnel"}, 1, red, "[!] CLOUDFLARE_TUNNEL_TOKEN is empty"},
-		{"no .env", nil, nil, 1, red, "[!] .env is missing"},
-		{"missing port", filled(func(env map[string]string) { delete(env, "SHORTENER_PORT") }), nil, 1, red, "[!] SHORTENER_PORT must be a port"},
-		{"invalid port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = "70000" }), nil, 1, red, "[!] GRAFANA_PORT must be a port"},
-		{"reused port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = env["SHORTENER_PORT"] }), nil, 1, red, "reuses port " + exampleEnv(t)["SHORTENER_PORT"]},
-		{"variable required by compose", filled(func(env map[string]string) { env["GRAFANA_ADMIN_PASSWORD"] = "" }), nil, 1, red, "Set GRAFANA_ADMIN_PASSWORD in .env"},
+		{"dev without token", filled(func(env map[string]string) { delete(env, "CLOUDFLARE_TUNNEL_TOKEN") }), "dev", 0, green, "[+] prerequisites check successful"},
+		{"prod with token", filled(nil), "prod", 0, green, "[+] prerequisites check successful"},
+		{"dev placeholders", exampleEnv(t), "dev", 0, yellow, "[i] GRAFANA_ADMIN_PASSWORD still has the placeholder from .env.example"},
+		{"prod placeholders", exampleEnv(t), "prod", 1, red, "[!] GRAFANA_ADMIN_PASSWORD still has the placeholder from .env.example"},
+		{"prod without token", filled(func(env map[string]string) { env["CLOUDFLARE_TUNNEL_TOKEN"] = "" }), "prod", 1, red, "[!] CLOUDFLARE_TUNNEL_TOKEN is empty"},
+		{"no .env", nil, "dev", 1, red, "[!] .env is missing"},
+		{"missing port", filled(func(env map[string]string) { delete(env, "SHORTENER_PORT") }), "dev", 1, red, "[!] SHORTENER_PORT must be a port"},
+		{"invalid port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = "70000" }), "dev", 1, red, "[!] GRAFANA_PORT must be a port"},
+		{"reused port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = env["SHORTENER_PORT"] }), "dev", 1, red, "reuses port " + exampleEnv(t)["SHORTENER_PORT"]},
+		{"variable required by compose", filled(func(env map[string]string) { env["GRAFANA_ADMIN_PASSWORD"] = "" }), "dev", 1, red, "Set GRAFANA_ADMIN_PASSWORD in .env"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out, code := script(t, "prerequisites.sh", tt.env, tt.args...)
+			out, code := script(t, "prerequisites.sh", tt.env, tt.stack)
 			if code != tt.code {
 				t.Errorf("exit code = %d, want %d", code, tt.code)
 			}
@@ -133,29 +157,25 @@ func TestPrerequisites(t *testing.T) {
 			if strings.Contains(out, "GRAFANA_ADMIN_USER still has the placeholder") {
 				t.Error("the user name from .env.example is reported as a placeholder")
 			}
+			if tt.code == 0 && !strings.Contains(out, "docker-compose."+tt.stack+".yml accepts this .env") {
+				t.Errorf("missing Compose configuration check for %s", tt.stack)
+			}
 			if t.Failed() {
 				t.Logf("output:\n%s", out)
 			}
 		})
 	}
-
-	t.Run("unknown flag", func(t *testing.T) {
-		if out, code := script(t, "prerequisites.sh", filled(nil), "--tunel"); code != 2 || !strings.Contains(out, "usage:") {
-			t.Errorf("exit code = %d, output = %q, want 2 and the usage", code, out)
-		}
-	})
 }
 
 func TestDown(t *testing.T) {
 	requireDocker(t)
 
-	for _, args := range [][]string{nil, {"--volumes"}} {
-		out, code := script(t, "down.sh", exampleEnv(t), args...)
+	env := exampleEnv(t)
+	env["CLOUDFLARE_TUNNEL_TOKEN"] = "down-test-token"
+	for _, args := range [][]string{{"dev"}, {"prod"}, {"dev", "--volumes"}, {"prod", "--volumes"}} {
+		out, code := script(t, "down.sh", env, args...)
 		if code != 0 || !strings.Contains(out, "\033[32m[+] shutdown successful") {
 			t.Errorf("down.sh %v: exit code = %d, output = %q, want 0 and a green summary", args, code, out)
 		}
-	}
-	if out, code := script(t, "down.sh", exampleEnv(t), "--volume"); code != 2 || !strings.Contains(out, "usage:") {
-		t.Errorf("exit code = %d, output = %q, want 2 and the usage", code, out)
 	}
 }

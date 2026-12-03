@@ -13,8 +13,17 @@ import (
 	"testing"
 )
 
-// root is the repository root with docker-compose.yml and .env.example.
+// root is the repository root with the Compose files and .env.example.
 const root = "../.."
+
+// requireCompose skips config checks when the Compose plugin is unavailable.
+func requireCompose(t *testing.T) {
+	t.Helper()
+
+	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
+		t.Skipf("Docker Compose is not available: %v", err)
+	}
+}
 
 // requireDocker skips the test when Docker is not available.
 func requireDocker(t *testing.T) {
@@ -58,15 +67,22 @@ func portKeys(env map[string]string) []string {
 }
 
 // compose returns a docker compose command run from the repository root with env in place of .env.
-func compose(t *testing.T, env map[string]string, args ...string) *exec.Cmd {
+func compose(t *testing.T, stack string, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
 
 	// os.DevNull keeps compose away from the root .env, and inherited variables could override env.
-	cmd := exec.Command("docker", append([]string{"compose", "--env-file", os.DevNull}, args...)...)
+	flags := []string{"compose", "--env-file", os.DevNull, "-f", "docker-compose." + stack + ".yml"}
+	if stack == "prod" {
+		flags = append(flags, "--profile", "tunnel")
+	}
+	cmd := exec.Command("docker", append(flags, args...)...)
 	cmd.Dir = root
 	example := exampleEnv(t)
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
+		if key == "COMPOSE_PROJECT_NAME" || key == "COMPOSE_PROFILES" {
+			continue
+		}
 		if _, ok := example[key]; !ok {
 			cmd.Env = append(cmd.Env, kv)
 		}
@@ -106,21 +122,53 @@ type service struct {
 	}
 }
 
-// config returns the services of docker compose config, including the tunnel profile.
-func config(t *testing.T, env map[string]string) map[string]service {
+type composeConfig struct {
+	Name     string
+	Services map[string]service
+}
+
+func config(t *testing.T, stack string, env map[string]string) composeConfig {
 	t.Helper()
 
-	var c struct {
-		Services map[string]service
-	}
-	if err := json.Unmarshal(run(t, compose(t, env, "--profile", "tunnel", "config", "--format", "json")), &c); err != nil {
+	var c composeConfig
+	if err := json.Unmarshal(run(t, compose(t, stack, env, "config", "--format", "json")), &c); err != nil {
 		t.Fatal(err)
 	}
-	return c.Services
+	return c
+}
+
+func TestComposeProjects(t *testing.T) {
+	requireCompose(t)
+
+	for _, tt := range []struct {
+		stack, project string
+		tunnel         bool
+	}{
+		{"dev", "just-short-it-dev", false},
+		{"prod", "just-short-it", true},
+	} {
+		t.Run(tt.stack, func(t *testing.T) {
+			c := config(t, tt.stack, exampleEnv(t))
+			if c.Name != tt.project {
+				t.Errorf("project = %q, want %q", c.Name, tt.project)
+			}
+			if _, ok := c.Services["cloudflared"]; ok != tt.tunnel {
+				t.Errorf("cloudflared present = %t, want %t", ok, tt.tunnel)
+			}
+		})
+	}
 }
 
 func TestComposePortsFromEnv(t *testing.T) {
-	requireDocker(t)
+	requireCompose(t)
+
+	for _, stack := range []string{"dev", "prod"} {
+		t.Run(stack, func(t *testing.T) { checkComposePorts(t, stack) })
+	}
+}
+
+func checkComposePorts(t *testing.T, stack string) {
+	t.Helper()
 
 	// Distinct values trace every published port back to its variable.
 	env := exampleEnv(t)
@@ -131,7 +179,7 @@ func TestComposePortsFromEnv(t *testing.T) {
 	}
 
 	published := map[string]bool{}
-	for name, s := range config(t, env) {
+	for name, s := range config(t, stack, env).Services {
 		for _, p := range s.Ports {
 			key, ok := keys[p.Published]
 			switch {
@@ -157,27 +205,29 @@ func TestComposePortsFromEnv(t *testing.T) {
 }
 
 func TestComposeRequiresPorts(t *testing.T) {
-	requireDocker(t)
+	requireCompose(t)
 
-	for _, key := range portKeys(exampleEnv(t)) {
-		t.Run(key, func(t *testing.T) {
-			env := exampleEnv(t)
-			delete(env, key)
-			out, err := compose(t, env, "--profile", "tunnel", "config", "--quiet").CombinedOutput()
-			if err == nil {
-				t.Fatalf("docker compose config accepted a missing %s", key)
-			}
-			if want := "Set " + key + " in .env"; !strings.Contains(string(out), want) {
-				t.Errorf("output = %q, want the hint %q", out, want)
-			}
-		})
+	for _, stack := range []string{"dev", "prod"} {
+		for _, key := range portKeys(exampleEnv(t)) {
+			t.Run(stack+"/"+key, func(t *testing.T) {
+				env := exampleEnv(t)
+				delete(env, key)
+				out, err := compose(t, stack, env, "config", "--quiet").CombinedOutput()
+				if err == nil {
+					t.Fatalf("docker compose config accepted a missing %s", key)
+				}
+				if want := "Set " + key + " in .env"; !strings.Contains(string(out), want) {
+					t.Errorf("output = %q, want the hint %q", out, want)
+				}
+			})
+		}
 	}
 }
 
 func TestServiceConfigs(t *testing.T) {
 	requireDocker(t)
 
-	services := config(t, exampleEnv(t))
+	services := config(t, "dev", exampleEnv(t)).Services
 	tests := []struct {
 		service string
 		file    string

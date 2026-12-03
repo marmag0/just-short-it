@@ -1,28 +1,29 @@
 .PHONY: help dev prod down status update test lint format
 
-tunnel = $(if $(filter 1,$(TUNNEL)),--tunnel)
+ENV = dev
+deploy_env = $(if $(filter 1,$(TUNNEL)),$(error TUNNEL=1 was replaced by ENV=prod),$(ENV))
 
 help: ## Show this list of shortcuts
 	@awk 'BEGIN {FS = ":.*## "} /^## / {print substr($$0, 4)} /^[a-z-]+:.*## / {printf "make %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 ## ----------------------------------------
 
-dev: ## Check prerequisites and start the local stack
-	@scripts/deploy.sh
+dev: ## Check prerequisites and start the development stack
+	@scripts/deploy.sh dev
 
-prod: ## Same as dev, plus the Cloudflare tunnel
-	@scripts/deploy.sh --tunnel
+prod: ## Check prerequisites and start the production stack with the Cloudflare tunnel
+	@scripts/deploy.sh prod
 
-down: ## Stop the stack; VOLUME=1 also removes its volumes
-	@scripts/down.sh $(if $(filter 1,$(VOLUME)),--volumes)
+down: ## Stop the dev stack (ENV=prod for production); VOLUME=1 also removes its volumes
+	@scripts/down.sh "$(ENV)" $(if $(filter 1,$(VOLUME)),--volumes)
 
 ## ----------------------------------------
 
-status: ## Check that the containers run and answer; TUNNEL=1 includes the Cloudflare tunnel
-	@scripts/status.sh $(tunnel)
+status: ## Check that the dev stack runs and answers (ENV=prod for production)
+	@scripts/status.sh "$(deploy_env)"
 
-update: ## Pull the latest commit and deploy it; TUNNEL=1 includes the Cloudflare tunnel
-	@scripts/update.sh $(tunnel)
+update: ## Pull the latest commit and deploy it to dev (ENV=prod for production)
+	@scripts/update.sh "$(deploy_env)"
 
 ## ----------------------------------------
 

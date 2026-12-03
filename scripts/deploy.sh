@@ -4,8 +4,8 @@ set -e
 
 cd "$(dirname "$0")/.."
 . scripts/common.sh
-tunnel_flag "$@"
+select_stack "$@"
 
-scripts/prerequisites.sh "$@"
-docker compose $profile up --detach --build
-TASK="${TASK:-deployment}" scripts/status.sh "$@"
+scripts/prerequisites.sh "$stack"
+compose up --detach --build
+TASK="${TASK:-deployment}" scripts/status.sh "$stack"

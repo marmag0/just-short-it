@@ -40,7 +40,7 @@
     - Logically group related variables (ports, database credentials, Redis configuration, Grafana settings, service secrets).
     - Separate variable groups with a single blank line.
     - Avoid noisy inline comments; let variable names remain self-explanatory.
-  - Docker Compose (`docker-compose.yml`):
+  - Docker Compose (`docker-compose.dev.yml`, `docker-compose.prod.yml`):
     - Use strict 2-space indentation for hierarchy.
     - Separate service definitions with a single blank line.
     - Format multi-line array arguments with clean line breaks (such as healthcheck `test`).
@@ -70,14 +70,14 @@
 - `tests/`: All automated tests, grouped by service:
   - `tests/<service>/<package>/`: Unit tests of `services/<service>/<package>/` in the external test package `<package>_test`.
   - `tests/<service>/e2e/`: End-to-end tests that build the service binary, run it, and send it HTTP requests.
-  - `tests/stack/`: Tests of `docker-compose.yml` (ports come from `.env`), the Loki, Tempo, and Alloy configurations, the `shortener` image, the `scripts/` and `Makefile` flags, and the whole running stack. They need Docker and are skipped without it.
+  - `tests/stack/`: Tests of both Compose configurations (ports come from `.env`), the Loki, Tempo, and Alloy configurations, the `shortener` image, the `scripts/` and `Makefile` flags, and the running dev stack. Tests that need Docker are skipped when it is unavailable.
   - Tests reach only exported names of non-`main` packages, so testable logic lives outside `cmd/`.
 - `.agents/skills/`: Agent skills shared by Codex and Claude Code, one directory per skill (`<skill>/SKILL.md`):
   - Codex reads `.agents/skills/` directly. This is the only place to edit skills.
   - Claude Code reads `.claude/skills/`, where each `<skill>` is a relative symlink to `.agents/skills/<skill>/`. Add a matching symlink for every new skill.
   - On Windows, the symlinks require `core.symlinks=true` in Git.
-- `docker-compose.yml`: Top-level multi-service orchestration defining:
-  - `cloudflared`: Cloudflare tunnel, the only way in from the internet (other host ports bind to loopback only). Runs only with the `tunnel` profile.
+- `docker-compose.dev.yml` and `docker-compose.prod.yml`: Top-level orchestration for the `just-short-it-dev` and `just-short-it` Compose projects:
+  - `cloudflared`: Cloudflare tunnel, the only way in from the internet (other host ports bind to loopback only). Defined in production and enabled by its `tunnel` profile.
   - `db`: PostgreSQL database.
   - `db-migrator`: `dbmate` one-shot migration runner for PostgreSQL.
   - `clickhouse`: ClickHouse database for click events.
@@ -91,14 +91,14 @@
   - `alloy`: Collector that ships container logs to Loki and OTLP traces to Tempo.
   - Extension point: Additional telemetry sinks or services.
 - `go.mod`: The only Go module (`github.com/marmag0/just-short-it`), shared by all services, the CLI, and the tests.
-- `scripts/`: Deployment helpers. They log with `[*]` (step), `[+]` (ok), `[!]` (error), and `[i]` (recommendation), and end with a red, yellow, or green summary that lists the errors and recommendations. `--tunnel` adds the `tunnel` profile:
-  - `common.sh`: Log helpers, flag handling, and `.env` lookup, sourced by the other scripts.
-  - `prerequisites.sh`: Checks the dependencies and `.env` (ports, empty values, secrets left as placeholders from `.env.example`). With `--tunnel`, an empty or placeholder secret is an error.
+- `scripts/`: Deployment helpers. They log with `[*]` (step), `[+]` (ok), `[!]` (error), and `[i]` (recommendation), and end with a red, yellow, or green summary that lists the errors and recommendations. Pass `dev` or `prod` as the first argument. `prod` enables the `tunnel` profile.
+  - `common.sh`: Log helpers, Compose selection, and `.env` lookup, sourced by the other scripts.
+  - `prerequisites.sh`: Checks the dependencies and `.env` (ports, empty values, secrets left as placeholders from `.env.example`). In prod, an empty or placeholder secret is an error. Dev skips the tunnel token.
   - `deploy.sh`: Runs `prerequisites.sh`, `docker compose up`, and `status.sh`.
   - `status.sh`: Checks that the containers run and that `shortener` and Grafana answer.
   - `update.sh`: Runs `git pull --ff-only` and `deploy.sh`.
-  - `down.sh`: Stops the stack, including the tunnel. `--volumes` also removes its volumes.
-- `Makefile`: Monorepo task shorthand (`make dev`, `make prod`, `make down`, `make status`, `make update`, `make test`, `make lint`, `make format`, `make help`).
+  - `down.sh`: Stops the selected stack. `--volumes` also removes its volumes.
+- `Makefile`: Monorepo task shorthand (`make dev`, `make prod`, `make down`, `make status`, `make update`, `make test`, `make lint`, `make format`, `make help`). `down`, `status`, and `update` default to dev and accept `ENV=prod`.
 - `.env`: Local environment values (ignored by Git). `.env.example`: Tracked template with variable placeholders.
 - `README.md`: Top-level project documentation.
 

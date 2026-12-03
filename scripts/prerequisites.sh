@@ -4,12 +4,12 @@ set -e
 
 cd "$(dirname "$0")/.."
 . scripts/common.sh
-tunnel_flag "$@"
+select_stack "$@"
 
 step "Dependencies"
 if ! command -v docker >/dev/null; then
 	err "docker is not installed"
-elif ! docker compose version >/dev/null 2>&1; then
+elif ! compose version >/dev/null 2>&1; then
 	err "the docker compose plugin is not installed"
 elif ! docker info >/dev/null 2>&1; then
 	err "the docker daemon is not running"
@@ -40,10 +40,13 @@ fi
 
 # The tunnel exposes the stack, so with it an empty or publicly known secret is an error.
 secret=info
-[ -n "$profile" ] && secret=err
+[ "$stack" = prod ] && secret=err
 
 ports=
 for key in $(sed -n 's/^\([A-Z_]*\)=.*/\1/p' .env.example); do
+	if [ "$stack" = dev ] && [ "$key" = CLOUDFLARE_TUNNEL_TOKEN ]; then
+		continue
+	fi
 	value=$(env_value .env "$key")
 	case $key in
 	*_PORT)
@@ -79,8 +82,8 @@ done
 # docker compose has the final say on the variables it requires.
 if [ "$errors" -eq 0 ]; then
 	step "Compose configuration"
-	if output=$(docker compose $profile config --quiet 2>&1); then
-		ok "docker-compose.yml accepts this .env"
+	if output=$(compose config --quiet 2>&1); then
+		ok "$compose_file accepts this .env"
 	else
 		err "$output"
 	fi

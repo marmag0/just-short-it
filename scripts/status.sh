@@ -4,11 +4,12 @@ set -e
 
 cd "$(dirname "$0")/.."
 . scripts/common.sh
-tunnel_flag "$@"
+select_stack "$@"
 
 step "Containers"
-for service in $(docker compose $profile config --services); do
-	state=$(docker compose $profile ps --all --format '{{.State}}' "$service")
+services=$(compose config --services)
+for service in $services; do
+	state=$(compose ps --all --format '{{.State}}' "$service")
 	if [ "$state" = running ]; then
 		ok "$service is running"
 	else

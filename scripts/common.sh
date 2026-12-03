@@ -36,14 +36,24 @@ summary() {
 # env_value prints the value of key $2 from the KEY=value file $1.
 env_value() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 
-# tunnel_flag reads the optional --tunnel flag, which adds cloudflared, the way in from the internet.
-tunnel_flag() {
-	case ${1:-} in
-	'') profile= ;;
-	--tunnel) profile="--profile tunnel" ;;
-	*)
-		echo "usage: $0 [--tunnel]" >&2
-		exit 2
-		;;
+stack_usage() {
+	printf 'usage: %s <dev|prod>%s\n' "$0" "${stack_usage_suffix:-}" >&2
+	exit 2
+}
+
+select_stack() {
+	[ "$#" -eq 1 ] || stack_usage
+	case $1 in
+	dev | prod) stack=$1 ;;
+	*) stack_usage ;;
 	esac
+	compose_file="docker-compose.$stack.yml"
+}
+
+# The production profile adds cloudflared, the way in from the internet.
+compose() {
+	if [ "$stack" = prod ]; then
+		set -- --profile tunnel "$@"
+	fi
+	docker compose -f "$compose_file" "$@"
 }

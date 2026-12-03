@@ -78,9 +78,9 @@ func TestStack(t *testing.T) {
 	const project = "just-short-it-test"
 
 	t.Cleanup(func() {
-		compose(t, env, "-p", project, "down", "--volumes", "--rmi", "local").Run()
+		compose(t, "dev", env, "-p", project, "down", "--volumes", "--rmi", "local").Run()
 	})
-	run(t, compose(t, env, "-p", project, "up", "--detach", "--build"))
+	run(t, compose(t, "dev", env, "-p", project, "up", "--detach", "--build"))
 
 	local := func(key string) string {
 		return "http://127.0.0.1:" + env[key]

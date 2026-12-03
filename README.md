@@ -91,18 +91,63 @@ Collection is passive, with no JavaScript and no interstitial page:
 
 Client IP addresses are never stored raw. `shortener` replaces them with an HMAC-SHA256 keyed by a secret from `.env` before the event leaves the process.
 
+## Observability
+
+A Compose service opts in to log collection with the `observability.logs: "true"` label and sends its traces over OTLP. Alloy is the only collector. The arrows follow the data.
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 30
+    rankSpacing: 40
+---
+flowchart TD
+    shortener["shortener<br/>observability.logs=true"] -->|"stdout, stderr"| docker["Docker Engine<br/>json-file logs"]
+    subgraph alloy["Alloy"]
+        discovery["discovery.docker<br/>labelled containers"]
+        relabel["discovery.relabel<br/>service_name, project"]
+        source["loki.source.docker<br/>log streams"]
+        write["loki.write"]
+        receiver["otelcol.receiver.otlp<br/>gRPC, HTTP"]
+        batch["otelcol.processor.batch"]
+        exporter["otelcol.exporter.otlp"]
+    end
+    docker -->|"docker.sock"| discovery
+    discovery --> relabel --> source --> write
+    shortener -->|"OTLP traces"| receiver
+    receiver --> batch --> exporter
+    write -->|"logs"| loki[(Loki)]
+    exporter -->|"traces"| tempo[(Tempo)]
+    loki -->|"LogQL"| grafana[Grafana]
+    tempo -->|"TraceQL"| grafana
+
+    classDef service fill:#ddf4ff,stroke:#0969da,color:#0a3069
+    classDef storage fill:#fff8c5,stroke:#9a6700,color:#3b2300
+    classDef step fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    class shortener,grafana service
+    class loki,tempo storage
+    class docker,discovery,relabel,source,write,receiver,batch,exporter step
+    style alloy fill:none,stroke:#0969da
+```
+
+- Alloy reads the Docker socket read-only and tags every log line with `service_name` and `project`.
+- App services share only the `collector` network with Alloy. Loki, Tempo, and Grafana stay on the `observability` network.
+- Grafana links a `trace_id` in a log line to its trace in Tempo, and a trace back to its logs in Loki.
+
 Logs and traces are retained for `28 days`.
 
 # Deployment
 
-Copy `.env.example` to `.env`, fill it in, and run one of:
+Copy `.env.example` to `.env` and fill it in. Production requires a Cloudflare tunnel token and a Grafana password that differs from the example.
 
-| Command       | Role                                                                   |
-| ------------- | ---------------------------------------------------------------------- |
-| `make dev`    | Checks the prerequisites and starts the stack on loopback ports        |
-| `make prod`   | Same as `make dev`, plus the `cloudflared` tunnel                      |
-| `make down`   | Stops the stack, `VOLUME=1` also removes its volumes                   |
-| `make status` | Checks that the containers run and that `shortener` and Grafana answer |
-| `make update` | Pulls the latest commit and deploys it                                 |
+| Development   | Production             | Role                                                                   |
+| ------------- | ---------------------- | ---------------------------------------------------------------------- |
+| `make dev`    | `make prod`            | Checks prerequisites and starts the stack                              |
+| `make status` | `make status ENV=prod` | Checks that the containers run and that `shortener` and Grafana answer   |
+| `make update` | `make update ENV=prod` | Pulls the latest commit and deploys it                                 |
+| `make down`   | `make down ENV=prod`   | Stops the stack. Add `VOLUME=1` to also remove its volumes              |
 
-`make status` and `make update` leave the tunnel out unless run with `TUNNEL=1`.
+Development uses `docker-compose.dev.yml` and the `just-short-it-dev` Compose project. Production uses `docker-compose.prod.yml` and keeps the `just-short-it` project and its existing volumes. Production commands include the `cloudflared` tunnel. Use `ENV=prod` in place of `TUNNEL=1` for `status` and `update`.
+
+To run both projects on one host, use separate checkouts with different host ports in each `.env`.
