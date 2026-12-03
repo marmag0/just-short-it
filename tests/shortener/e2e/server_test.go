@@ -121,7 +121,7 @@ func redisEnv(t *testing.T) []string {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return append(os.Environ(), "REDIS_URL="+addr, "REDIS_PASSWD="+password)
+	return append(os.Environ(), "BASE_URL=https://example.com", "REDIS_URL="+addr, "REDIS_PASSWD="+password)
 }
 
 type server struct {
@@ -312,7 +312,7 @@ func TestForcedShutdown(t *testing.T) {
 		if !errors.As(s.err, &exitErr) || exitErr.ExitCode() != 1 {
 			t.Errorf("shortener exited with %v, want exit status 1", s.err)
 		}
-		if !strings.Contains(s.logs.String(), `"msg":"forced server shutdown: context deadline exceeded"`) {
+		if !strings.Contains(s.logs.String(), `"msg":"forced server shutdown","err":"context deadline exceeded"`) {
 			t.Errorf("output does not report the forced shutdown:\n%s", s.logs.String())
 		}
 	case <-time.After(10 * time.Second):
@@ -389,7 +389,7 @@ func TestInvalidPort(t *testing.T) {
 func TestMissingRedisConfig(t *testing.T) {
 	for _, key := range []string{"REDIS_URL", "REDIS_PASSWD"} {
 		t.Run(key, func(t *testing.T) {
-			env := append(os.Environ(), "SHORTENER_PORT=8080", "REDIS_URL=127.0.0.1:6379", "REDIS_PASSWD=unused", key+"=")
+			env := append(os.Environ(), "SHORTENER_PORT=8080", "BASE_URL=https://example.com", "REDIS_URL=127.0.0.1:6379", "REDIS_PASSWD=unused", key+"=")
 			failToStart(t, t.TempDir(), env, key+" is not set")
 		})
 	}

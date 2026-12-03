@@ -2,7 +2,6 @@ package link
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -25,23 +24,23 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	// 1. Initial short link format validation
 	ok, reason := InitialLinkValid(link)
 	if !ok {
-		slog.Warn("", "outcome", "invalid_link", "status_code", http.StatusNotFound, "link", fullLink, "msg", "invalid short link: "+reason)
+		slog.Error("invalid short link: "+reason, "outcome", "invalid_link", "status_code", http.StatusNotFound, "link", fullLink)
 		http.NotFound(w, r)
 		return
 	}
 
-	// 2. Checking if short link existis in Redis cache
+	// 2. Checking if short link exists in Redis cache
 	var cached bool = false
 	val, err := s.RedisClient.Get(ctx, link).Result()
 	switch {
 	case errors.Is(err, redis.Nil):
-		slog.Info("", "link", link, "msg", "catche miss")
+		slog.Debug("cache miss", "link", link)
 	case err != nil:
-		slog.Warn("", "link", link, "msg", fmt.Sprintf("cache retreival failed due to error: %e", err))
+		slog.Warn("cache retrieval failed due to an error", "link", link, "err", err.Error())
 	case val == "":
-		slog.Warn("", "link", link, "msg", "cache value is an empty string, omitting")
+		slog.Warn("cache value is an empty string, omitting", "link", link)
 	default:
-		slog.Info("", "link", link, "msg", "cache hit")
+		slog.Debug("cache hit", "link", link)
 		cached = true
 	}
 
@@ -51,7 +50,7 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		// DEMO: checking if short link exists (in mock database)
 		target = s.Links[link]
 		if target == "" {
-			slog.Warn("", "outcome", "not_found", "status_code", http.StatusNotFound, "link", fullLink, "msg", "short link not found")
+			slog.Error("short link doesn't exist", "outcome", "non_exist", "status_code", http.StatusNotFound, "link", fullLink)
 			http.NotFound(w, r)
 			return
 		}
@@ -61,14 +60,15 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Updating Redis cache entry <-- caching time to be defined
 	if err := s.RedisClient.Set(ctx, link, target, time.Hour).Err(); err != nil {
-		slog.Warn("", "link", fullLink, "target", target, "msg", fmt.Sprintf("caching failed due to an error: %e", err))
+		slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
 	} else {
-		slog.Info("", "link", fullLink, "target", target, "msg", "link added to cache")
+		slog.Info("link successfully cached", "link", fullLink, "target", target)
 	}
 
 	// 5. Saving telemetry data
 	// ...
 
+	// 6. Redirecting
 	http.Redirect(w, r, target, http.StatusFound)
-	slog.Info("", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target, "msg", "redirected successfuly")
+	slog.Info("redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target)
 }

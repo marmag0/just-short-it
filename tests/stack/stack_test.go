@@ -198,9 +198,10 @@ func TestStack(t *testing.T) {
 	}
 
 	selector := fmt.Sprintf(`{service_name="shortener", project=%q} | json`, project)
-	startup := "starting server on port " + env["SHORTENER_PORT"]
+	const startup = "starting server"
 	eventually(t, "startup log in Loki", func() error {
-		return checkLoki(selector+fmt.Sprintf(" | msg=%q", startup), startup, "time", "level", "msg")
+		filter := selector + fmt.Sprintf(` | msg=%q | port=%q`, startup, env["SHORTENER_PORT"])
+		return checkLoki(filter, startup, "time", "level", "msg", "port")
 	})
 
 	for _, tt := range []struct {
@@ -210,9 +211,9 @@ func TestStack(t *testing.T) {
 		msg     string
 		target  string
 	}{
-		{demoLink, http.StatusFound, "redirected", "redirected successfuly", "https://akamai.com"},
+		{demoLink, http.StatusFound, "redirected", "redirected successfully", "https://akamai.com"},
 		{"invalid!", http.StatusNotFound, "invalid_link", "invalid short link: disallowed characters", ""},
-		{"missinglink", http.StatusNotFound, "not_found", "short link not found", ""},
+		{"missinglink", http.StatusNotFound, "non_exist", "short link doesn't exist", ""},
 	} {
 		t.Run(tt.outcome, func(t *testing.T) {
 			eventually(t, "shortener response", func() error {
@@ -229,15 +230,26 @@ func TestStack(t *testing.T) {
 
 			filter := selector + fmt.Sprintf(` | outcome=%q | status_code=%q | link=~%q`,
 				tt.outcome, strconv.Itoa(tt.status), ".*/"+tt.link)
-			keys := []string{"time", "level", "outcome", "status_code", "link"}
+			keys := []string{"time", "level", "msg", "outcome", "status_code", "link"}
 			if tt.target != "" {
 				filter += fmt.Sprintf(" | target=%q", tt.target)
 				keys = append(keys, "target")
 			}
-			keys = append(keys, "msg")
 			eventually(t, "filtered shortener log in Loki", func() error {
 				return checkLoki(filter, tt.msg, keys...)
 			})
 		})
 	}
+
+	logs, err := compose(t, "dev", env, "-p", project, "logs", "--no-log-prefix", "shortener").CombinedOutput()
+	if err != nil {
+		t.Fatalf("reading shortener logs: %v\n%s", err, logs)
+	}
+	if !strings.Contains(string(logs), `"level":"DEBUG","msg":"cache miss"`) {
+		t.Fatal("shortener cache miss at DEBUG level missing from Docker logs")
+	}
+
+	eventually(t, "shortener debug log in Loki", func() error {
+		return checkLoki(selector+` | level="DEBUG" | msg="cache miss"`, "cache miss", "time", "level", "msg", "link")
+	})
 }

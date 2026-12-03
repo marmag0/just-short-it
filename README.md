@@ -90,7 +90,7 @@ Client IP addresses are never stored raw. `shortener` replaces them with an HMAC
 
 ## Observability
 
-A Compose service opts in to log collection with the `observability.logs: "true"` label. Alloy reads logs from the Docker socket for its own Compose project and forwards them to Loki with the `service_name` and `project` labels.
+A Compose service opts in to log collection with the `observability.logs: "true"` label. The shortener emits `DEBUG`, `INFO`, `WARN`, and `ERROR` logs to Docker. Alloy reads logs from the Docker socket for its own Compose project and forwards them to Loki with the `service_name` and `project` labels.
 
 ```mermaid
 ---
@@ -121,7 +121,7 @@ flowchart TD
     style alloy fill:none,stroke:#0969da
 ```
 
-In Grafana, open **Drilldown → Logs**, choose **Show logs** for `shortener`, then open **Fields** and turn on **Extract fields from logs**. Filter by `outcome`, `status_code`, `link`, or the redirect `target`. The last field, `msg`, contains the validation reason for invalid links and the port in the startup log. New Go `slog` attributes appear as fields once they are present in logs in the selected time range.
+In Grafana, open **Drilldown → Logs**, choose **Show logs** for `shortener`, then open **Fields** and turn on **Extract fields from logs**. Filter by `outcome`, `status_code`, `link`, or the redirect `target`. The `msg` field contains the log message, including the validation reason for invalid links. Startup logs include a `port` field, and error details can appear in the `err` field. New Go `slog` attributes appear as fields once they are present in logs in the selected time range.
 
 Loki retains logs for 28 days.
 
