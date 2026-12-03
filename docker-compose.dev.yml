@@ -14,7 +14,6 @@ services:
     ports:
       - "127.0.0.1:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}"
     networks:
-      - collector
       - outbound
     labels:
       observability.logs: "true"
@@ -34,6 +33,7 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-lokiexplore-app@3.2.0
     ports:
       - "127.0.0.1:${GRAFANA_PORT:?Set GRAFANA_PORT in .env}:${GRAFANA_PORT:?Set GRAFANA_PORT in .env}"
     networks:
@@ -43,7 +43,6 @@ services:
       - grafana-data:/var/lib/grafana
     depends_on:
       - loki
-      - tempo
 
   # ----- observability stack - LOKI -----
   loki:
@@ -57,18 +56,6 @@ services:
       - ./services/loki/config.yml:/etc/loki/config.yml:ro
       - loki-data:/loki
 
-  # ----- observability stack - TEMPO -----
-  tempo:
-    image: grafana/tempo:3.1.1
-    hostname: tempo
-    restart: unless-stopped
-    command: ["-config.file=/etc/tempo/config.yml"]
-    networks:
-      - observability
-    volumes:
-      - ./services/tempo/config.yml:/etc/tempo/config.yml:ro
-      - tempo-data:/var/tempo
-
   # ----- observability stack - ALLOY -----
   alloy:
     image: grafana/alloy:v1.22.0
@@ -80,14 +67,10 @@ services:
       - --storage.path=/var/lib/alloy/data
       - /etc/alloy/config.alloy
     environment:
-      ALLOY_OTLP_GRPC_PORT: ${ALLOY_OTLP_GRPC_PORT:?Set ALLOY_OTLP_GRPC_PORT in .env}
-      ALLOY_OTLP_HTTP_PORT: ${ALLOY_OTLP_HTTP_PORT:?Set ALLOY_OTLP_HTTP_PORT in .env}
+      ALLOY_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
     ports:
       - "127.0.0.1:${ALLOY_UI_PORT:?Set ALLOY_UI_PORT in .env}:${ALLOY_UI_PORT:?Set ALLOY_UI_PORT in .env}"
-      - "127.0.0.1:${ALLOY_OTLP_GRPC_PORT:?Set ALLOY_OTLP_GRPC_PORT in .env}:${ALLOY_OTLP_GRPC_PORT:?Set ALLOY_OTLP_GRPC_PORT in .env}"
-      - "127.0.0.1:${ALLOY_OTLP_HTTP_PORT:?Set ALLOY_OTLP_HTTP_PORT in .env}:${ALLOY_OTLP_HTTP_PORT:?Set ALLOY_OTLP_HTTP_PORT in .env}"
     networks:
-      - collector
       - observability
     volumes:
       - ./services/alloy/config.alloy:/etc/alloy/config.alloy:ro
@@ -95,14 +78,11 @@ services:
       - alloy-data:/var/lib/alloy/data
     depends_on:
       - loki
-      - tempo
 
 volumes:
   grafana-data:
   loki-data:
-  tempo-data:
   alloy-data:
 networks:
-  collector:
   observability:
   outbound:

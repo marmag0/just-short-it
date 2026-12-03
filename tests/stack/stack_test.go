@@ -1,7 +1,6 @@
 package stack
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,6 +64,43 @@ func body(resp *http.Response, err error) ([]byte, error) {
 	return b, nil
 }
 
+func checkLogLine(line, message string, wantKeys ...string) error {
+	decoder := json.NewDecoder(strings.NewReader(line))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return fmt.Errorf("expected a JSON log object, got %q", line)
+	}
+
+	var keys []string
+	var msg string
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key := token.(string)
+		keys = append(keys, key)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		if key == "msg" {
+			if err := json.Unmarshal(value, &msg); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	if !slices.Equal(keys, wantKeys) {
+		return fmt.Errorf("log keys = %v, want %v", keys, wantKeys)
+	}
+	if msg != message {
+		return fmt.Errorf("msg = %q, want %q", msg, message)
+	}
+	return nil
+}
+
 func TestStack(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starting the whole stack is slow")
@@ -99,18 +136,6 @@ func TestStack(t *testing.T) {
 			return http.ErrUseLastResponse
 		},
 	}
-	eventually(t, "shortener redirect", func() error {
-		resp, err := noRedirect.Get(local("SHORTENER_PORT") + "/" + demoLink)
-		if err != nil {
-			return err
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusFound {
-			return fmt.Errorf("status = %d, want %d", resp.StatusCode, http.StatusFound)
-		}
-		return nil
-	})
-
 	eventually(t, "Grafana health", func() error {
 		_, err := body(grafana("/api/health"))
 		return err
@@ -121,58 +146,95 @@ func TestStack(t *testing.T) {
 		return err
 	})
 
-	now := time.Now().UnixNano()
-	traceID := fmt.Sprintf("%032x", now)
-	trace := fmt.Sprintf(`{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"stack-test"}}]},`+
-		`"scopeSpans":[{"spans":[{"traceId":%q,"spanId":"0000000000000001","name":"stack-test","kind":2,"startTimeUnixNano":"%d","endTimeUnixNano":"%d"}]}]}]}`,
-		traceID, now, now)
-	eventually(t, "OTLP/HTTP export to Alloy", func() error {
-		_, err := body(http.Post(local("ALLOY_OTLP_HTTP_PORT")+"/v1/traces", "application/json", strings.NewReader(trace)))
-		return err
-	})
-
-	protocols := new(http.Protocols)
-	protocols.SetUnencryptedHTTP2(true)
-	h2c := &http.Client{Transport: &http.Transport{Protocols: protocols}}
-	eventually(t, "OTLP/gRPC export to Alloy", func() error {
-		// A zero-length gRPC message is a valid, empty ExportTraceServiceRequest.
-		req, err := http.NewRequest(http.MethodPost, local("ALLOY_OTLP_GRPC_PORT")+"/opentelemetry.proto.collector.trace.v1.TraceService/Export", bytes.NewReader(make([]byte, 5)))
+	eventually(t, "Logs Drilldown enabled", func() error {
+		b, err := body(grafana("/api/plugins/grafana-lokiexplore-app/settings"))
 		if err != nil {
 			return err
 		}
-		req.Header.Set("Content-Type", "application/grpc")
-		resp, err := h2c.Do(req)
-		if _, err := body(resp, err); err != nil {
+		var r struct {
+			Enabled bool
+		}
+		if err := json.Unmarshal(b, &r); err != nil {
 			return err
 		}
-		if status := resp.Trailer.Get("Grpc-Status"); status != "0" {
-			return fmt.Errorf("grpc-status = %q, want 0", status)
+		if !r.Enabled {
+			return errors.New("Logs Drilldown is disabled")
 		}
 		return nil
 	})
 
-	eventually(t, "trace in Tempo", func() error {
-		_, err := body(grafana("/api/datasources/proxy/uid/tempo/api/v2/traces/" + traceID))
-		return err
-	})
-
-	query := url.Values{"query": {fmt.Sprintf(`{service_name="shortener", project=%q}`, project)}}
-	eventually(t, "shortener logs in Loki", func() error {
+	checkLoki := func(filter, msg string, keys ...string) error {
+		query := url.Values{"query": {filter}}
 		b, err := body(grafana("/api/datasources/proxy/uid/loki/loki/api/v1/query_range?" + query.Encode()))
 		if err != nil {
 			return err
 		}
 		var r struct {
 			Data struct {
-				Result []json.RawMessage
+				Result []struct {
+					Values [][]json.RawMessage
+				}
 			}
 		}
 		if err := json.Unmarshal(b, &r); err != nil {
 			return err
 		}
-		if len(r.Data.Result) == 0 {
-			return errors.New("no shortener log streams yet")
+		for _, stream := range r.Data.Result {
+			for _, entry := range stream.Values {
+				if len(entry) < 2 {
+					return fmt.Errorf("unexpected Loki entry: %v", entry)
+				}
+				var line string
+				if err := json.Unmarshal(entry[1], &line); err != nil {
+					return err
+				}
+				return checkLogLine(line, msg, keys...)
+			}
 		}
-		return nil
+		return fmt.Errorf("no log matches %s", filter)
+	}
+
+	selector := fmt.Sprintf(`{service_name="shortener", project=%q} | json`, project)
+	startup := "starting server on port " + env["SHORTENER_PORT"]
+	eventually(t, "startup log in Loki", func() error {
+		return checkLoki(selector+fmt.Sprintf(" | msg=%q", startup), startup, "time", "level", "msg")
 	})
+
+	for _, tt := range []struct {
+		link    string
+		status  int
+		outcome string
+		msg     string
+		target  string
+	}{
+		{demoLink, http.StatusFound, "redirected", "redirected", "https://akamai.com"},
+		{"invalid!", http.StatusNotFound, "invalid_link", "invalid short link: disallowed characters", ""},
+		{"missinglink", http.StatusNotFound, "not_found", "short link not found", ""},
+	} {
+		t.Run(tt.outcome, func(t *testing.T) {
+			eventually(t, "shortener response", func() error {
+				resp, err := noRedirect.Get(local("SHORTENER_PORT") + "/" + tt.link)
+				if err != nil {
+					return err
+				}
+				resp.Body.Close()
+				if resp.StatusCode != tt.status {
+					return fmt.Errorf("status = %d, want %d", resp.StatusCode, tt.status)
+				}
+				return nil
+			})
+
+			filter := selector + fmt.Sprintf(` | outcome=%q | status_code=%q | link=~%q`,
+				tt.outcome, strconv.Itoa(tt.status), ".*/"+tt.link)
+			keys := []string{"time", "level", "outcome", "status_code", "link"}
+			if tt.target != "" {
+				filter += fmt.Sprintf(" | target=%q", tt.target)
+				keys = append(keys, "target")
+			}
+			keys = append(keys, "msg")
+			eventually(t, "filtered shortener log in Loki", func() error {
+				return checkLoki(filter, tt.msg, keys...)
+			})
+		})
+	}
 }

@@ -16,15 +16,30 @@ import (
 )
 
 var base string = "cyberwav.ee"
-var linkDb map[string]string = map[string]string{"test": "https://akamai.com"}
+var linkDb map[string]string = map[string]string{
+	"test":      "https://akamai.com",
+	"cyberwave": "https://cyberwave.agh.edu.pl",
+}
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			switch {
+			case attr.Key == slog.TimeKey && attr.Value.Kind() == slog.KindTime:
+				attr.Value = slog.StringValue(attr.Value.Time().UTC().Format("2006-01-02T15:04:05.999999999"))
+			case attr.Key == slog.MessageKey && attr.Value.Equal(slog.StringValue("")):
+				return slog.Attr{}
+			}
+			return attr
+		},
+	})))
+
 	port := os.Getenv("SHORTENER_PORT")
 	if port == "" {
 		port = envFileValue(".env", "SHORTENER_PORT")
 	}
 	if port == "" {
-		slog.Error("SHORTENER_PORT is not set in the environment or .env")
+		slog.Error("", "msg", "SHORTENER_PORT is not set in the environment or .env")
 		os.Exit(1)
 	}
 
@@ -47,25 +62,25 @@ func main() {
 	defer stop()
 
 	go func() {
-		slog.Info("server is starting", "addr", addr)
+		slog.Info("", "msg", "starting server on port "+port)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("server failed to start", "error", err)
+			slog.Error("", "msg", "server failed to start: "+err.Error())
 			os.Exit(1)
 		}
 	}()
 
 	<-ctx.Done()
-	slog.Info("shutting down server gracefully...")
+	slog.Info("", "msg", "shutting down server gracefully")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		slog.Error("server forced to shutdown", "error", err)
+		slog.Error("", "msg", "forced server shutdown: "+err.Error())
 		os.Exit(1)
 	}
 
-	slog.Info("server stopped cleanly")
+	slog.Info("", "msg", "server stopped cleanly")
 }
 
 // envFileValue returns the value of key from a KEY=value file such as the root .env.

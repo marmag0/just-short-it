@@ -261,7 +261,7 @@ func TestForcedShutdown(t *testing.T) {
 		if !errors.As(s.err, &exitErr) || exitErr.ExitCode() != 1 {
 			t.Errorf("shortener exited with %v, want exit status 1", s.err)
 		}
-		if !strings.Contains(s.logs.String(), "server forced to shutdown") {
+		if !strings.Contains(s.logs.String(), `"msg":"forced server shutdown: context deadline exceeded"`) {
 			t.Errorf("output does not report the forced shutdown:\n%s", s.logs.String())
 		}
 	case <-time.After(10 * time.Second):

@@ -11,6 +11,12 @@ discovery.relabel "containers" {
   targets = discovery.docker.containers.targets
 
   rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    action        = "keep"
+    regex         = sys.env("ALLOY_COMPOSE_PROJECT")
+  }
+
+  rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
     target_label  = "service_name"
   }
@@ -30,33 +36,5 @@ loki.source.docker "containers" {
 loki.write "loki" {
   endpoint {
     url = "http://loki:3100/loki/api/v1/push"
-  }
-}
-
-// ----- TEMPO -----
-otelcol.receiver.otlp "default" {
-  grpc {
-    endpoint = "0.0.0.0:" + sys.env("ALLOY_OTLP_GRPC_PORT")
-  }
-  http {
-    endpoint = "0.0.0.0:" + sys.env("ALLOY_OTLP_HTTP_PORT")
-  }
-  output {
-    traces = [otelcol.processor.batch.default.input]
-  }
-}
-
-otelcol.processor.batch "default" {
-  output {
-    traces = [otelcol.exporter.otlp.tempo.input]
-  }
-}
-
-otelcol.exporter.otlp "tempo" {
-  client {
-    endpoint = "tempo:4317"
-    tls {
-      insecure = true
-    }
   }
 }

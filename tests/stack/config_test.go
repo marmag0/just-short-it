@@ -155,6 +155,12 @@ func TestComposeProjects(t *testing.T) {
 			if _, ok := c.Services["cloudflared"]; ok != tt.tunnel {
 				t.Errorf("cloudflared present = %t, want %t", ok, tt.tunnel)
 			}
+			if _, ok := c.Services["tempo"]; ok {
+				t.Error("Tempo is still configured")
+			}
+			if got := c.Services["alloy"].Environment["ALLOY_COMPOSE_PROJECT"]; got != tt.project {
+				t.Errorf("Alloy collects project %q, want %q", got, tt.project)
+			}
 		})
 	}
 }
@@ -234,7 +240,6 @@ func TestServiceConfigs(t *testing.T) {
 		args    []string
 	}{
 		{"loki", "services/loki/config.yml", []string{"-config.file=/config", "-verify-config"}},
-		{"tempo", "services/tempo/config.yml", []string{"-config.file=/config", "-config.verify=true"}},
 		{"alloy", "services/alloy/config.alloy", []string{"validate", "/config"}},
 	}
 
