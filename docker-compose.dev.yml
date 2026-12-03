@@ -1,5 +1,11 @@
 name: just-short-it-dev
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   shortener:
     build:
@@ -11,17 +17,35 @@ services:
     restart: unless-stopped
     environment:
       SHORTENER_PORT: ${SHORTENER_PORT:?Set SHORTENER_PORT in .env}
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "127.0.0.1:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}"
     networks:
-      - outbound
+      - db
     labels:
       observability.logs: "true"
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *default-logging
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # ----- DB stack - REDIS -----
+  redis:
+    image: redis:8.12
+    hostname: redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    networks:
+      - db
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    logging: *default-logging
 
   # ----- observability stack - GRAFANA -----
   grafana:
@@ -41,6 +65,7 @@ services:
     volumes:
       - ./services/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana-data:/var/lib/grafana
+    logging: *default-logging
     depends_on:
       - loki
 
@@ -55,6 +80,7 @@ services:
     volumes:
       - ./services/loki/config.yml:/etc/loki/config.yml:ro
       - loki-data:/loki
+    logging: *default-logging
 
   # ----- observability stack - ALLOY -----
   alloy:
@@ -76,13 +102,15 @@ services:
       - ./services/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy-data:/var/lib/alloy/data
+    logging: *default-logging
     depends_on:
       - loki
 
 volumes:
+  redis-data:
   grafana-data:
   loki-data:
   alloy-data:
 networks:
+  db:
   observability:
-  outbound:
