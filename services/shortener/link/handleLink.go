@@ -1,6 +1,7 @@
 package link
 
 import (
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ type Server struct {
 	Base        string
 	Links       map[string]string
 	RedisClient *redis.Client
+	DBClient    *sql.DB
 	// further args in future
 }
 

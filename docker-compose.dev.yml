@@ -18,6 +18,9 @@ services:
     environment:
       SHORTENER_PORT: ${SHORTENER_PORT:?Set SHORTENER_PORT in .env}
       BASE_URL: ${BASE_URL:?Set BASE_URL in .env}
+      DB_NAME: ${DB_NAME:?Set DB_NAME in .env}
+      DB_USER: ${DB_USER:?Set DB_USER in .env}
+      DB_PASSWD: ${DB_PASSWD:?Set DB_PASSWD in .env}
       REDIS_URL: redis:6379
       REDIS_PASSWD: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
     ports:

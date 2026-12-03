@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/marmag0/just-short-it/services/shortener/link"
+	"github.com/marmag0/just-short-it/services/shortener/shared"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -35,13 +36,13 @@ func main() {
 	})))
 
 	// Getting environment variables
-	port := mustGetEnv("SHORTENER_PORT")
+	port := shared.MustGetEnv("SHORTENER_PORT")
 	addr := fmt.Sprintf(":%s", port)
 
-	base := mustGetEnv("BASE_URL")
+	base := shared.MustGetEnv("BASE_URL")
 
-	redisAddr := mustGetEnv("REDIS_URL")
-	redisPassword := mustGetEnv("REDIS_PASSWD")
+	redisAddr := shared.MustGetEnv("REDIS_URL")
+	redisPassword := shared.MustGetEnv("REDIS_PASSWD")
 
 	redisClient := redis.NewClient(&redis.Options{
 		Addr:     redisAddr,
@@ -49,11 +50,22 @@ func main() {
 		DB:       0,
 	})
 
+	dbName := shared.MustGetEnv("DB_NAME")
+	dbUser := shared.MustGetEnv("DB_USER")
+	dbPasswd := shared.MustGetEnv("DB_PASSWD")
+	dbAddr := os.Getenv("DB_ADDR")
+	if dbAddr == "" {
+		dbAddr = "db:5432"
+	}
+
+	shared.DBInit(dbAddr, dbName, dbUser, dbPasswd)
+
 	// Defining server settings
 	srv := &link.Server{
 		Base:        base,
 		Links:       linkDb,
 		RedisClient: redisClient,
+		DBClient:    shared.DB,
 	}
 
 	mux := http.NewServeMux()
@@ -96,14 +108,4 @@ func main() {
 	}
 
 	slog.Info("server stopped cleanly")
-}
-
-// mustGetEnv returns the value of key from the environment
-func mustGetEnv(key string) string {
-	value := os.Getenv(key)
-	if value == "" {
-		slog.Error(fmt.Sprintf("%s is not set in the environment", key))
-		os.Exit(1)
-	}
-	return value
 }

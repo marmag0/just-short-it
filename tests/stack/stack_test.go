@@ -271,21 +271,27 @@ func checkPostgresMigrations(t *testing.T, env map[string]string, project string
 		out := run(t, compose(t, "dev", env, "-p", project, "exec", "-T", "db", "sh", "-ec", psql, "sh", statement))
 		return strings.TrimSpace(string(out))
 	}
-	const mockMigrationCount = `SELECT count(*) FROM schema_migrations WHERE version = '01'`
-	if got := query(mockMigrationCount); got != "1" {
-		t.Fatalf("mock migration count = %q, want 1 on startup", got)
+	migrationSource := filepath.Join(root, "services/db/migrations")
+	files, err := filepath.Glob(filepath.Join(migrationSource, "[0-9][0-9]_*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("finding PostgreSQL migrations: %d files, error %v", len(files), err)
+	}
+	wantCount := strconv.Itoa(len(files))
+	const migrationCount = `SELECT count(*) FROM schema_migrations`
+	if got := query(migrationCount); got != wantCount {
+		t.Fatalf("migration count = %s, want %s on startup", got, wantCount)
 	}
 	if out, code := scriptInProject(t, "status.sh", env, project, "dev"); code != 0 || !strings.Contains(out, "db-migrator completed successfully") {
 		t.Fatalf("status after migrations = %d\n%s", code, out)
 	}
 	run(t, compose(t, "dev", env, "-p", project, "up", "--detach", "shortener"))
-	if got := query(mockMigrationCount); got != "1" {
-		t.Fatalf("mock migration count = %q, want 1 after another up", got)
+	if got := query(migrationCount); got != wantCount {
+		t.Fatalf("migration count = %s, want %s after another up", got, wantCount)
 	}
 
 	dir := t.TempDir()
 	migrations := filepath.Join(dir, "migrations")
-	if err := os.CopyFS(migrations, os.DirFS(filepath.Join(root, "services/db/migrations"))); err != nil {
+	if err := os.CopyFS(migrations, os.DirFS(migrationSource)); err != nil {
 		t.Fatal(err)
 	}
 	override := filepath.Join(dir, "compose.yml")

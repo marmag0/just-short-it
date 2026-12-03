@@ -3,6 +3,7 @@ module github.com/marmag0/just-short-it
 go 1.27.3
 
 require (
+	github.com/lib/pq v1.12.3
 	github.com/redis/go-redis/v9 v9.24.1
 	golang.org/x/net v0.63.0
 )

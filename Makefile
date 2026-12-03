@@ -27,8 +27,8 @@ update: ## Pull the latest commit and deploy with migrations (ENV=prod for produ
 
 ## ----------------------------------------
 
-test: ## Run all tests, the stack tests need Docker
-	go test ./...
+test: ## Run all tests without cache (E2E and stack tests need Docker)
+	go test -count=1 ./...
 
 lint: ## Check gofmt formatting and run go vet
 	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "gofmt -w needed:"; echo "$$unformatted"; exit 1; fi

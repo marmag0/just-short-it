@@ -76,6 +76,7 @@ func TestMakeFlags(t *testing.T) {
 		{[]string{"status", "ENV=prod"}, `scripts/status.sh "prod"`},
 		{[]string{"update"}, `scripts/update.sh "dev"`},
 		{[]string{"update", "ENV=prod"}, `scripts/update.sh "prod"`},
+		{[]string{"test"}, "go test -count=1 ./..."},
 	}
 
 	for _, tt := range tests {
