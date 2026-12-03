@@ -1,1 +1,38 @@
-# placeholder
+.PHONY: help dev prod down status update test lint format
+
+ENV = dev
+deploy_env = $(if $(filter 1,$(TUNNEL)),$(error TUNNEL=1 was replaced by ENV=prod),$(ENV))
+
+help: ## Show this list of shortcuts
+	@awk 'BEGIN {FS = ":.*## "} /^## / {print substr($$0, 4)} /^[a-z-]+:.*## / {printf "make %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+## ----------------------------------------
+
+dev: ## Check prerequisites and start the development stack
+	@scripts/deploy.sh dev
+
+prod: ## Check prerequisites and start the production stack with the Cloudflare tunnel
+	@scripts/deploy.sh prod
+
+down: ## Stop the dev stack (ENV=prod for production); VOLUME=1 also removes its volumes
+	@scripts/down.sh "$(ENV)" $(if $(filter 1,$(VOLUME)),--volumes)
+
+## ----------------------------------------
+
+status: ## Check that the dev stack runs and answers (ENV=prod for production)
+	@scripts/status.sh "$(deploy_env)"
+
+update: ## Pull the latest commit and deploy it to dev (ENV=prod for production)
+	@scripts/update.sh "$(deploy_env)"
+
+## ----------------------------------------
+
+test: ## Run all tests, the stack tests need Docker
+	go test ./...
+
+lint: ## Check gofmt formatting and run go vet
+	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "gofmt -w needed:"; echo "$$unformatted"; exit 1; fi
+	go vet ./...
+
+format: ## Format the Go code with gofmt
+	gofmt -w .

@@ -15,12 +15,10 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	link := r.PathValue("link")
 	fullLink := s.Base + "/" + link
 
-	slog.Info("received short link request", "link", fullLink)
-
 	// 1. Initial short link format validation
-	ok, msg := InitialLinkValid(link)
+	ok, reason := InitialLinkValid(link)
 	if !ok {
-		slog.Error("short link not allowed", "link", fullLink, "msg", msg)
+		slog.Warn("", "outcome", "invalid_link", "status_code", http.StatusNotFound, "link", fullLink, "msg", "invalid short link: "+reason)
 		http.NotFound(w, r)
 		return
 	}
@@ -28,7 +26,7 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	// DEMO: checking if short link exists (in mock database)
 	var target string = s.Links[link]
 	if target == "" {
-		slog.Error("short link doesn't exist", "link", fullLink)
+		slog.Warn("", "outcome", "not_found", "status_code", http.StatusNotFound, "link", fullLink, "msg", "short link not found")
 		http.NotFound(w, r)
 		return
 	}
@@ -46,5 +44,5 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	// ...
 
 	http.Redirect(w, r, target, http.StatusFound)
-	slog.Info("redirect successful", "link", fullLink, "target", target)
+	slog.Info("", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target, "msg", "redirected successfuly")
 }

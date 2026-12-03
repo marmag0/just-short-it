@@ -8,6 +8,12 @@ There is no frontend. Links are managed from a CLI client over an HTTP API or di
 Visitors only ever see a redirect. Everything runs on a single VPS with Docker Compose behind Cloudflare.
 
 ```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 30
+    rankSpacing: 40
+---
 flowchart TD
     visitor[Visitor] -->|"GET /{suffix}"| cf[Cloudflare Tunnel]
     cli[CLI] -->|"HTTPS + API key"| cf
@@ -19,12 +25,24 @@ flowchart TD
             stream[(click stream)]
         end
         shortener -->|"link lookup"| cache
-        shortener -->|"links, API keys"| pg[(PostgreSQL)]
         shortener -->|"click events"| stream
+        shortener -->|"links, API keys"| pg[(PostgreSQL)]
         stream -->|"click events"| telemetry["telemetry (Go)"]
         telemetry -->|"batch insert"| ch[(ClickHouse)]
         grafana[Grafana] -->|"queries"| ch
+        shortener -->|"container logs"| alloy[Alloy]
+        alloy -->|"logs"| loki[(Loki)]
+        grafana -->|"queries"| loki
     end
+
+    classDef external fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    classDef service fill:#ddf4ff,stroke:#0969da,color:#0a3069
+    classDef storage fill:#fff8c5,stroke:#9a6700,color:#3b2300
+    class visitor,cli,cf external
+    class tunnel,shortener,telemetry,grafana,alloy service
+    class cache,stream,pg,ch,loki storage
+    style vps fill:none,stroke:#8c959f,stroke-dasharray: 5 5
+    style redis fill:none,stroke:#9a6700
 ```
 
 ## Components
@@ -39,7 +57,9 @@ flowchart TD
 | PostgreSQL        | Links and API keys, the source of truth                                                             |
 | Redis             | Link cache, click counters, and the click event stream that buffers telemetry                       |
 | ClickHouse        | Click events for analytics                                                                          |
-| Grafana           | Dashboards on top of ClickHouse                                                                     |
+| Grafana           | Dashboards and Logs Drilldown for Loki logs                                                        |
+| Loki              | Container logs of the services                                                                      |
+| Alloy             | Collects container logs and forwards them to Loki                                                   |
 | dbmate            | Migrations for PostgreSQL and ClickHouse                                                            |
 
 ## Redirect path
@@ -68,8 +88,56 @@ Collection is passive, with no JavaScript and no interstitial page:
 
 Client IP addresses are never stored raw. `shortener` replaces them with an HMAC-SHA256 keyed by a secret from `.env` before the event leaves the process.
 
-## Open points
+## Observability
 
-- Final click event schema and Grafana dashboards.
-- Merging the request retried because of `Critical-CH` with the original one into a single click.
-- ASN source: a Cloudflare Transform Rule or a local GeoLite2 database.
+A Compose service opts in to log collection with the `observability.logs: "true"` label. Alloy reads logs from the Docker socket for its own Compose project and forwards them to Loki with the `service_name` and `project` labels.
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 30
+    rankSpacing: 40
+---
+flowchart TD
+    shortener["shortener<br/>observability.logs=true"] -->|"stdout, stderr"| docker["Docker Engine<br/>json-file logs"]
+    subgraph alloy["Alloy"]
+        discovery["discovery.docker<br/>labelled containers"]
+        relabel["discovery.relabel<br/>service_name, project"]
+        source["loki.source.docker<br/>log streams"]
+        write["loki.write"]
+    end
+    docker -->|"docker.sock"| discovery
+    discovery --> relabel --> source --> write
+    write -->|"logs"| loki[(Loki)]
+    grafana[Grafana] -->|"LogQL"| loki
+
+    classDef service fill:#ddf4ff,stroke:#0969da,color:#0a3069
+    classDef storage fill:#fff8c5,stroke:#9a6700,color:#3b2300
+    classDef step fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    class shortener,grafana service
+    class loki storage
+    class docker,discovery,relabel,source,write step
+    style alloy fill:none,stroke:#0969da
+```
+
+In Grafana, open **Drilldown → Logs**, choose **Show logs** for `shortener`, then open **Fields** and turn on **Extract fields from logs**. Filter by `outcome`, `status_code`, `link`, or the redirect `target`. The last field, `msg`, contains the validation reason for invalid links and the port in the startup log. New Go `slog` attributes appear as fields once they are present in logs in the selected time range.
+
+Loki retains logs for 28 days.
+
+# Deployment
+
+Copy `.env.example` to `.env` and fill it in. Production requires a Cloudflare tunnel token and a Grafana password that differs from the example.
+
+| Development   | Production             | Role                                                                   |
+| ------------- | ---------------------- | ---------------------------------------------------------------------- |
+| `make dev`    | `make prod`            | Checks prerequisites and starts the stack                              |
+| `make status` | `make status ENV=prod` | Checks that the containers run and that `shortener` and Grafana answer   |
+| `make update` | `make update ENV=prod` | Pulls the latest commit and deploys it                                 |
+| `make down`   | `make down ENV=prod`   | Stops the stack. Add `VOLUME=1` to also remove its volumes              |
+
+Development uses `docker-compose.dev.yml` and the `just-short-it-dev` Compose project. Production uses `docker-compose.prod.yml` and keeps the `just-short-it` project and its existing volumes. Production commands include the `cloudflared` tunnel. Use `ENV=prod` in place of `TUNNEL=1` for `status` and `update`.
+
+To run both projects on one host, use separate checkouts with different host ports in each `.env`.
+
+When upgrading a deployment that includes Tempo, stop it with its old Compose configuration using `make down` for dev or `make down ENV=prod` for production. Then pull the new revision and run `make dev` or `make prod`. This removes the old Tempo container and reloads the Loki and Grafana configuration while preserving named volumes.
