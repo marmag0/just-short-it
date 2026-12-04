@@ -40,13 +40,14 @@ func (cache cacheHook) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
 	}
 }
 
-func serve(suffix string, cache cacheHook) *httptest.ResponseRecorder {
+func serve(suffix string, cache cacheHook, cloudflare bool) *httptest.ResponseRecorder {
 	client := redis.NewClient(&redis.Options{})
 	defer client.Close()
 	client.AddHook(cache)
 
 	srv := &link.Server{
 		Base:        "short.test",
+		CfEnable:    cloudflare,
 		RedisClient: client,
 	}
 
@@ -58,18 +59,28 @@ func serve(suffix string, cache cacheHook) *httptest.ResponseRecorder {
 }
 
 func TestHandleLinkRedirectFromCache(t *testing.T) {
-	cache := cacheHook{"known": target}
-	rec := serve("known", cache)
+	for _, tt := range []struct {
+		name       string
+		cloudflare bool
+	}{
+		{"direct", false},
+		{"cloudflare", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := cacheHook{"known": target}
+			rec := serve("known", cache, tt.cloudflare)
 
-	// Permanent redirects get cached by clients, so later clicks would skip telemetry.
-	if rec.Code != http.StatusFound && rec.Code != http.StatusTemporaryRedirect {
-		t.Errorf("status = %d, want a temporary redirect (302 or 307)", rec.Code)
-	}
-	if got := rec.Header().Get("Location"); got != target {
-		t.Errorf("Location = %q, want %q", got, target)
-	}
-	if got := cache["known"]; got != target {
-		t.Errorf("cache entry = %q, want %q", got, target)
+			// Permanent redirects get cached by clients, so later clicks would skip telemetry.
+			if rec.Code != http.StatusFound && rec.Code != http.StatusTemporaryRedirect {
+				t.Errorf("status = %d, want a temporary redirect (302 or 307)", rec.Code)
+			}
+			if got := rec.Header().Get("Location"); got != target {
+				t.Errorf("Location = %q, want %q", got, target)
+			}
+			if got := cache["known"]; got != target {
+				t.Errorf("cache entry = %q, want %q", got, target)
+			}
+		})
 	}
 }
 
@@ -91,7 +102,7 @@ func TestHandleLinkNotFound(t *testing.T) {
 			if tt.cachedTarget != "" {
 				cache[tt.suffix] = tt.cachedTarget
 			}
-			rec := serve(tt.suffix, cache)
+			rec := serve(tt.suffix, cache, false)
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("status = %d, want %d", rec.Code, http.StatusNotFound)
 			}

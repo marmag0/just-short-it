@@ -60,10 +60,16 @@ func main() {
 
 	shared.DBInit(dbAddr, dbName, dbUser, dbPasswd)
 
+	cfEnable := false
+	enable := shared.MustGetEnv("CF_ENABLED")
+	if enable == "true" {
+		cfEnable = true
+	}
+
 	// Defining server settings
 	srv := &link.Server{
 		Base:        base,
-		Links:       linkDb,
+		CfEnable:    cfEnable,
 		RedisClient: redisClient,
 		DBClient:    shared.DB,
 	}

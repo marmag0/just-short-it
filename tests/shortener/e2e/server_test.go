@@ -168,7 +168,7 @@ func serviceEnv(t *testing.T) ([]string, *redis.Client) {
 	waitReady(t, "Redis", func(ctx context.Context) error { return rdb.Ping(ctx).Err() })
 
 	return append(os.Environ(), "BASE_URL=https://example.com", "REDIS_URL="+redisAddr, "REDIS_PASSWD="+redisPassword,
-		"DB_ADDR="+dbAddr, "DB_NAME="+dbName, "DB_USER="+dbUser, "DB_PASSWD="+dbPassword), rdb
+		"DB_ADDR="+dbAddr, "DB_NAME="+dbName, "DB_USER="+dbUser, "DB_PASSWD="+dbPassword, "CF_ENABLED=false"), rdb
 }
 
 type server struct {

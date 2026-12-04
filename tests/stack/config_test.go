@@ -181,6 +181,24 @@ func TestComposePortsFromEnv(t *testing.T) {
 	}
 }
 
+func TestComposeCloudflareEnabled(t *testing.T) {
+	requireCompose(t)
+
+	for _, stack := range []string{"dev", "prod"} {
+		t.Run(stack, func(t *testing.T) {
+			env := exampleEnv(t)
+			delete(env, "CF_ENABLED")
+			if got := config(t, stack, env).Services["shortener"].Environment["CF_ENABLED"]; got != "false" {
+				t.Errorf("default CF_ENABLED = %q, want false", got)
+			}
+			env["CF_ENABLED"] = "true"
+			if got := config(t, stack, env).Services["shortener"].Environment["CF_ENABLED"]; got != "true" {
+				t.Errorf("explicit CF_ENABLED = %q, want true", got)
+			}
+		})
+	}
+}
+
 func TestComposePostgres(t *testing.T) {
 	requireCompose(t)
 

@@ -23,6 +23,7 @@ services:
       DB_PASSWD: ${DB_PASSWD:?Set DB_PASSWD in .env}
       REDIS_URL: redis:6379
       REDIS_PASSWD: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
+      CF_ENABLED: ${CF_ENABLED:-false}
     ports:
       - "127.0.0.1:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}"
     networks:

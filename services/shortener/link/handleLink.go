@@ -1,19 +1,20 @@
 package link
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/mileusna/useragent"
 	"github.com/redis/go-redis/v9"
 )
 
 type Server struct {
 	Base        string
-	Links       map[string]string
+	CfEnable    bool
 	RedisClient *redis.Client
 	DBClient    *sql.DB
 	// further args in future
@@ -83,30 +84,33 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 7. Saving telemetry data
-	// ...
+	// 7.1 Gathering data from user's request
+	if s.CfEnable {
+		slog.Debug("Cloudflare tunnel is disabled, no data gathering implemented yet")
+	} else {
+		// protocol info: r.Header
 
-}
+		var usrAddr string = strings.Split(r.RemoteAddr, ":")[0]
+		slog.Debug("TESTING", "usrAddr", usrAddr)
 
-// targetLookup gets short link target from PostgreSQL database
-func (s *Server) targetLookup(ctx context.Context, link string) (string, error) {
-	rows, err := s.DBClient.QueryContext(ctx, "SELECT target_url FROM links WHERE short_url = $1 LIMIT 2", link)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
+		var usrAgent string = r.UserAgent()
+		slog.Debug("TESTING", "usrAgent", usrAgent)
+		ua := useragent.Parse(usrAgent)
+		slog.Debug("TESTING",
+			"browser", ua.Name,
+			"browser_version", ua.Version,
+			"os", ua.OS,
+			"os_version", ua.OSVersion,
+			"mobile", ua.Mobile,
+			"desktop", ua.Desktop,
+			"tablet", ua.Tablet,
+			"bot", ua.Bot,
+		)
 
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return "", err
-		}
-		return "", sql.ErrNoRows
+		var reff string = r.Referer()
+		slog.Debug("TESTING", "reff", reff)
+
+		var httpVer string = r.Proto
+		slog.Debug("TESTING", "httpVer", httpVer)
 	}
-	var target sql.NullString
-	if err := rows.Scan(&target); err != nil {
-		return "", err
-	}
-	if rows.Next() {
-		return "", errors.New("duplicate short link")
-	}
-	return target.String, rows.Err()
 }
