@@ -9,4 +9,4 @@ VALUES
 
 -- migrate:down
 
-TRUNCATE TABLE links;
+TRUNCATE TABLE links RESTART IDENTITY;

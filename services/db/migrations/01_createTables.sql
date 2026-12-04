@@ -2,8 +2,8 @@
 
 CREATE TABLE links (
     id UUID PRIMARY KEY,
-    short_url TEXT,
-    target_url TEXT
+    short_url TEXT UNIQUE NOT NULL,
+    target_url TEXT NOT NULL
 )
 
 
