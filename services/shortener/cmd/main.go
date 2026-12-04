@@ -107,5 +107,9 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := shared.DB.Close(); err != nil {
+		slog.Error("failed to close database pool", "err", err.Error())
+	}
+
 	slog.Info("server stopped cleanly")
 }

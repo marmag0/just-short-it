@@ -30,6 +30,11 @@ const (
 	demoTarget = "https://akamai.com"
 )
 
+const (
+	duplicateLink     = "duplicate"
+	invalidTargetLink = "incomplete"
+)
+
 var binary string
 
 // Redirects are not followed, so tests see the shortener's own response.
@@ -93,7 +98,7 @@ func startContainer(t *testing.T, name, port string, args ...string) string {
 	container := strings.TrimSpace(string(out))
 	t.Cleanup(func() {
 		if out, err := exec.Command("docker", "rm", "--force", "--volumes", container).CombinedOutput(); err != nil {
-			t.Errorf("removing Redis: %v\n%s", err, out)
+			t.Errorf("removing %s: %v\n%s", name, err, out)
 		}
 	})
 	if out, err := exec.CommandContext(t.Context(), "docker", "start", container).CombinedOutput(); err != nil {
@@ -124,8 +129,8 @@ func waitReady(t *testing.T, name string, ping func(context.Context) error) {
 	}
 }
 
-// serviceEnv starts PostgreSQL and Redis for the test and returns the shortener's environment.
-func serviceEnv(t *testing.T) []string {
+// serviceEnv starts PostgreSQL and Redis for the test and returns the environment and Redis client.
+func serviceEnv(t *testing.T) ([]string, *redis.Client) {
 	t.Helper()
 
 	if err := exec.Command("docker", "info").Run(); err != nil {
@@ -149,32 +154,43 @@ func serviceEnv(t *testing.T) []string {
 	}
 	defer db.Close()
 	waitReady(t, "PostgreSQL", db.PingContext)
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE links (short_url TEXT, target_url TEXT)`); err != nil {
+		t.Fatalf("creating links: %v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO links (short_url, target_url)
+		VALUES ($1, $2), ($3, $2), ($3, $4), ($5, $6)`,
+		demoLink, demoTarget, duplicateLink, "https://example.com", invalidTargetLink, "example.com"); err != nil {
+		t.Fatalf("inserting test links: %v", err)
+	}
 
 	rdb := redis.NewClient(&redis.Options{Addr: redisAddr, Password: redisPassword, ContextTimeoutEnabled: true})
-	defer rdb.Close()
+	t.Cleanup(func() { rdb.Close() })
 	waitReady(t, "Redis", func(ctx context.Context) error { return rdb.Ping(ctx).Err() })
 
 	return append(os.Environ(), "BASE_URL=https://example.com", "REDIS_URL="+redisAddr, "REDIS_PASSWD="+redisPassword,
-		"DB_ADDR="+dbAddr, "DB_NAME="+dbName, "DB_USER="+dbUser, "DB_PASSWD="+dbPassword)
+		"DB_ADDR="+dbAddr, "DB_NAME="+dbName, "DB_USER="+dbUser, "DB_PASSWD="+dbPassword), rdb
 }
 
 type server struct {
-	url  string
-	cmd  *exec.Cmd
-	logs bytes.Buffer
-	done chan struct{}
-	err  error
+	url   string
+	cmd   *exec.Cmd
+	cache *redis.Client
+	logs  bytes.Buffer
+	done  chan struct{}
+	err   error
 }
 
 // startServer runs the built binary and waits until it accepts connections.
 func startServer(t *testing.T) *server {
 	t.Helper()
 
-	env := serviceEnv(t)
+	env, cache := serviceEnv(t)
 	port := freePort(t)
 	cmd := exec.Command(binary)
 	cmd.Env = append(env, "SHORTENER_PORT="+port)
-	return start(t, cmd, port)
+	s := start(t, cmd, port)
+	s.cache = cache
+	return s
 }
 
 // start runs cmd, which must make the shortener listen on port, and waits until it accepts connections.
@@ -255,7 +271,27 @@ func TestRedirect(t *testing.T) {
 			if got := resp.Header.Get("Location"); got != demoTarget {
 				t.Errorf("Location = %q, want %q", got, demoTarget)
 			}
+			if got, err := s.cache.Get(t.Context(), demoLink).Result(); err != nil || got != demoTarget {
+				t.Errorf("cache entry = %q, %v, want %q", got, err, demoTarget)
+			}
 		})
+	}
+}
+
+func TestDuplicateShortLink(t *testing.T) {
+	s := startServer(t)
+
+	for range 2 {
+		resp := send(t, http.MethodGet, s.url+"/"+duplicateLink)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusInternalServerError)
+		}
+		if got := resp.Header.Get("Location"); got != "" {
+			t.Fatalf("Location = %q, want none", got)
+		}
+	}
+	if err := s.cache.Get(t.Context(), duplicateLink).Err(); !errors.Is(err, redis.Nil) {
+		t.Errorf("duplicate cache lookup = %v, want redis.Nil", err)
 	}
 }
 
@@ -267,6 +303,7 @@ func TestNotFound(t *testing.T) {
 		path string
 	}{
 		{"unknown link", "/unknown"},
+		{"target without scheme", "/" + invalidTargetLink},
 		{"too short", "/ab"},
 		{"too long", "/" + strings.Repeat("a", 33)},
 		{"disallowed character", "/te-st"},
@@ -281,7 +318,13 @@ func TestNotFound(t *testing.T) {
 			if resp.StatusCode != http.StatusNotFound {
 				t.Errorf("GET %s status = %d, want %d", tt.path, resp.StatusCode, http.StatusNotFound)
 			}
+			if got := resp.Header.Get("Location"); got != "" {
+				t.Errorf("GET %s Location = %q, want none", tt.path, got)
+			}
 		})
+	}
+	if err := s.cache.Get(t.Context(), invalidTargetLink).Err(); !errors.Is(err, redis.Nil) {
+		t.Errorf("invalid target cache lookup = %v, want redis.Nil", err)
 	}
 }
 
@@ -408,7 +451,8 @@ func TestMissingPort(t *testing.T) {
 }
 
 func TestInvalidPort(t *testing.T) {
-	failToStart(t, t.TempDir(), append(serviceEnv(t), "SHORTENER_PORT=not-a-port"), "server failed to start")
+	env, _ := serviceEnv(t)
+	failToStart(t, t.TempDir(), append(env, "SHORTENER_PORT=not-a-port"), "server failed to start")
 }
 
 func TestMissingServiceConfig(t *testing.T) {
@@ -422,11 +466,11 @@ func TestMissingServiceConfig(t *testing.T) {
 }
 
 func TestInvalidRedisPassword(t *testing.T) {
-	env := append(serviceEnv(t), "SHORTENER_PORT=8080", "REDIS_PASSWD=wrong-password")
-	failToStart(t, t.TempDir(), env, "Redis connectivity check failed")
+	env, _ := serviceEnv(t)
+	failToStart(t, t.TempDir(), append(env, "SHORTENER_PORT=8080", "REDIS_PASSWD=wrong-password"), "Redis connectivity check failed")
 }
 
 func TestInvalidPostgresPassword(t *testing.T) {
-	env := append(serviceEnv(t), "SHORTENER_PORT=8080", "DB_PASSWD=wrong-password")
-	failToStart(t, t.TempDir(), env, "password authentication failed")
+	env, _ := serviceEnv(t)
+	failToStart(t, t.TempDir(), append(env, "SHORTENER_PORT=8080", "DB_PASSWD=wrong-password"), "password authentication failed")
 }
