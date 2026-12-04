@@ -1,6 +1,8 @@
 package link
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,6 +15,7 @@ type Server struct {
 	Base        string
 	Links       map[string]string
 	RedisClient *redis.Client
+	DBClient    *sql.DB
 	// further args in future
 }
 
@@ -28,9 +31,9 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Checking if short link exists in Redis cache
+	// 2. Checking if short link exists in Redis cache <-- caching time to be defined
 	var cached bool = false
-	val, err := s.RedisClient.Get(ctx, link).Result()
+	val, err := s.RedisClient.GetEx(ctx, link, time.Hour).Result()
 	switch {
 	case errors.Is(err, redis.Nil):
 		slog.Debug("cache miss", "link", link)
@@ -43,18 +46,20 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		cached = true
 	}
 
-	// 3. Checking if short link exists in PostgreSQL database <-- PostgreSQL DB to be added
-	var target string
+	// 3. Checking if short link exists in PostgreSQL database
+	target := val
 	if !cached {
-		// DEMO: checking if short link exists (in mock database)
-		target = s.Links[link]
-		if target == "" {
+		target, err = s.targetLookup(ctx, link)
+		if errors.Is(err, sql.ErrNoRows) {
 			slog.Error("short link doesn't exist", "outcome", "non_exist", "status_code", http.StatusNotFound, "link", fullLink)
 			http.NotFound(w, r)
 			return
 		}
-	} else {
-		target = val
+		if err != nil {
+			slog.Error("short link lookup failed", "outcome", "lookup_failed", "status_code", http.StatusInternalServerError, "link", fullLink, "err", err.Error())
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	// 4. Extra target link validation
@@ -64,17 +69,44 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. Updating Redis cache entry <-- caching time to be defined
-	if err := s.RedisClient.Set(ctx, link, target, time.Hour).Err(); err != nil {
-		slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
-	} else {
-		slog.Debug("link successfully cached", "link", fullLink, "target", target)
-	}
-
-	// 6. Saving telemetry data
-	// ...
-
-	// 7. Redirecting
+	// 5. Redirecting to target URL
 	http.Redirect(w, r, target, http.StatusFound)
 	slog.Info("redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target)
+
+	// 6. Updating Redis cache entry <-- caching time to be defined
+	if !cached {
+		if err := s.RedisClient.Set(ctx, link, target, time.Hour).Err(); err != nil {
+			slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
+		} else {
+			slog.Debug("link successfully cached", "link", fullLink, "target", target)
+		}
+	}
+
+	// 7. Saving telemetry data
+	// ...
+
+}
+
+// targetLookup gets short link target from PostgreSQL database
+func (s *Server) targetLookup(ctx context.Context, link string) (string, error) {
+	rows, err := s.DBClient.QueryContext(ctx, "SELECT target_url FROM links WHERE short_url = $1 LIMIT 2", link)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return "", sql.ErrNoRows
+	}
+	var target sql.NullString
+	if err := rows.Scan(&target); err != nil {
+		return "", err
+	}
+	if rows.Next() {
+		return "", errors.New("duplicate short link")
+	}
+	return target.String, rows.Err()
 }

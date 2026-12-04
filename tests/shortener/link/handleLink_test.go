@@ -47,7 +47,6 @@ func serve(suffix string, cache cacheHook) *httptest.ResponseRecorder {
 
 	srv := &link.Server{
 		Base:        "short.test",
-		Links:       map[string]string{"known": target, "incomplete": "example.com/target"},
 		RedisClient: client,
 	}
 
@@ -58,8 +57,8 @@ func serve(suffix string, cache cacheHook) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestHandleLinkRedirect(t *testing.T) {
-	cache := cacheHook{}
+func TestHandleLinkRedirectFromCache(t *testing.T) {
+	cache := cacheHook{"known": target}
 	rec := serve("known", cache)
 
 	// Permanent redirects get cached by clients, so later clicks would skip telemetry.
@@ -80,11 +79,9 @@ func TestHandleLinkNotFound(t *testing.T) {
 		suffix       string
 		cachedTarget string
 	}{
-		{"unknown link", "unknown", ""},
 		{"too short", "ab", ""},
 		{"too long", strings.Repeat("a", 33), ""},
 		{"disallowed character", "kno-wn", ""},
-		{"target without scheme", "incomplete", ""},
 		{"cached target without scheme", "known", "example.com/target"},
 	}
 

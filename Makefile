@@ -8,10 +8,10 @@ help: ## Show this list of shortcuts
 
 ## ----------------------------------------
 
-dev: ## Check prerequisites and start the development stack
+dev: ## Start the development stack and apply PostgreSQL migrations
 	@scripts/deploy.sh dev
 
-prod: ## Check prerequisites and start the production stack with the Cloudflare tunnel
+prod: ## Start production with the Cloudflare tunnel and apply PostgreSQL migrations
 	@scripts/deploy.sh prod
 
 down: ## Stop the dev stack (ENV=prod for production); VOLUME=1 also removes its volumes
@@ -19,16 +19,16 @@ down: ## Stop the dev stack (ENV=prod for production); VOLUME=1 also removes its
 
 ## ----------------------------------------
 
-status: ## Check that the dev stack runs and answers (ENV=prod for production)
+status: ## Check the stack, database health and migration result (ENV=prod for production)
 	@scripts/status.sh "$(deploy_env)"
 
-update: ## Pull the latest commit and deploy it to dev (ENV=prod for production)
+update: ## Pull the latest commit and deploy with migrations (ENV=prod for production)
 	@scripts/update.sh "$(deploy_env)"
 
 ## ----------------------------------------
 
-test: ## Run all tests, the stack tests need Docker
-	go test ./...
+test: ## Run all tests without cache (E2E and stack tests need Docker)
+	go test -count=1 ./...
 
 lint: ## Check gofmt formatting and run go vet
 	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "gofmt -w needed:"; echo "$$unformatted"; exit 1; fi

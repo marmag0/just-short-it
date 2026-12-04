@@ -117,7 +117,15 @@ type service struct {
 	}
 	Environment map[string]string
 	Command     []string
-	Build       *struct {
+	DependsOn   map[string]struct{ Condition string } `json:"depends_on"`
+	Networks    map[string]json.RawMessage
+	Healthcheck *struct{ Test []string }
+	Volumes     []struct {
+		Source   string
+		Target   string
+		ReadOnly bool `json:"read_only"`
+	}
+	Build *struct {
 		Args map[string]string
 	}
 }
@@ -170,6 +178,51 @@ func TestComposePortsFromEnv(t *testing.T) {
 
 	for _, stack := range []string{"dev", "prod"} {
 		t.Run(stack, func(t *testing.T) { checkComposePorts(t, stack) })
+	}
+}
+
+func TestComposePostgres(t *testing.T) {
+	requireCompose(t)
+
+	for _, stack := range []string{"dev", "prod"} {
+		t.Run(stack, func(t *testing.T) {
+			env := exampleEnv(t)
+			services := config(t, stack, env).Services
+			db, migrator := services["db"], services["db-migrator"]
+			for _, name := range []string{"db", "db-migrator"} {
+				s := services[name]
+				if _, ok := s.Networks["db"]; !ok || len(s.Networks) != 1 || len(s.Ports) != 0 {
+					t.Errorf("%s must be available only on the db network", name)
+				}
+			}
+			if db.Healthcheck == nil || !slices.ContainsFunc(db.Healthcheck.Test, func(arg string) bool {
+				return strings.Contains(arg, "pg_isready -h 127.0.0.1")
+			}) {
+				t.Error("PostgreSQL must have a TCP readiness check")
+			}
+			if len(db.Volumes) != 1 || db.Volumes[0].Source != "db-data" || db.Volumes[0].Target != "/var/lib/postgresql" {
+				t.Error("PostgreSQL data must persist in the db-data volume")
+			}
+			if got := migrator.DependsOn["db"].Condition; got != "service_healthy" {
+				t.Errorf("db-migrator waits for %q, want a healthy database", got)
+			}
+			if got := services["shortener"].DependsOn["db-migrator"].Condition; got != "service_completed_successfully" {
+				t.Errorf("shortener waits for %q, want successful migrations", got)
+			}
+			if !slices.Equal(migrator.Command, []string{"up"}) {
+				t.Errorf("db-migrator command = %v, want [up]", migrator.Command)
+			}
+			if len(migrator.Volumes) != 1 ||
+				!strings.HasSuffix(filepath.ToSlash(migrator.Volumes[0].Source), "/services/db/migrations") ||
+				migrator.Volumes[0].Target != "/migrations" || !migrator.Volumes[0].ReadOnly {
+				t.Error("services/db/migrations must be mounted read-only at /migrations")
+			}
+			if migrator.Environment["DATABASE_URL"] != "postgres://db:5432/"+db.Environment["POSTGRES_DB"]+"?sslmode=disable" ||
+				migrator.Environment["PGUSER"] != db.Environment["POSTGRES_USER"] ||
+				migrator.Environment["PGPASSWORD"] != db.Environment["POSTGRES_PASSWORD"] {
+				t.Error("the migrator must use the PostgreSQL configuration")
+			}
+		})
 	}
 }
 

@@ -13,6 +13,11 @@ import (
 // A nil env leaves .env out. It returns the output and the exit code.
 func script(t *testing.T, name string, env map[string]string, args ...string) (string, int) {
 	t.Helper()
+	return scriptInProject(t, name, env, "just-short-it-test-scripts", args...)
+}
+
+func scriptInProject(t *testing.T, name string, env map[string]string, project string, args ...string) (string, int) {
+	t.Helper()
 
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "scripts"), os.DirFS(filepath.Join(root, "scripts"))); err != nil {
@@ -39,7 +44,7 @@ func script(t *testing.T, name string, env map[string]string, args ...string) (s
 
 	cmd := exec.Command("sh", append([]string{filepath.Join(dir, "scripts", name)}, args...)...)
 	// The copy must never act on the containers of the real stack.
-	cmd.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME=just-short-it-test-scripts")
+	cmd.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME="+project)
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -71,6 +76,7 @@ func TestMakeFlags(t *testing.T) {
 		{[]string{"status", "ENV=prod"}, `scripts/status.sh "prod"`},
 		{[]string{"update"}, `scripts/update.sh "dev"`},
 		{[]string{"update", "ENV=prod"}, `scripts/update.sh "prod"`},
+		{[]string{"test"}, "go test -count=1 ./..."},
 	}
 
 	for _, tt := range tests {
@@ -113,6 +119,7 @@ func TestPrerequisites(t *testing.T) {
 	// filled is a .env with every placeholder of .env.example replaced.
 	filled := func(change func(env map[string]string)) map[string]string {
 		env := exampleEnv(t)
+		env["DB_PASSWD"] = "prerequisites-test-db-password"
 		env["REDIS_PASSWD"] = "prerequisites-test-redis-password"
 		env["GRAFANA_ADMIN_PASSWD"] = "prerequisites-test-password"
 		env["CLOUDFLARE_TUNNEL_TOKEN"] = "prerequisites-test-token"
@@ -134,6 +141,7 @@ func TestPrerequisites(t *testing.T) {
 		{"prod with token", filled(nil), "prod", 0, green, "[+] prerequisites check successful"},
 		{"dev placeholders", exampleEnv(t), "dev", 0, yellow, "[i] GRAFANA_ADMIN_PASSWD still has the placeholder from .env.example"},
 		{"prod placeholders", exampleEnv(t), "prod", 1, red, "[!] GRAFANA_ADMIN_PASSWD still has the placeholder from .env.example"},
+		{"prod PostgreSQL placeholder", filled(func(env map[string]string) { env["DB_PASSWD"] = exampleEnv(t)["DB_PASSWD"] }), "prod", 1, red, "[!] DB_PASSWD still has the placeholder from .env.example"},
 		{"prod Redis placeholder", filled(func(env map[string]string) { env["REDIS_PASSWD"] = exampleEnv(t)["REDIS_PASSWD"] }), "prod", 1, red, "[!] REDIS_PASSWD still has the placeholder from .env.example"},
 		{"prod without token", filled(func(env map[string]string) { env["CLOUDFLARE_TUNNEL_TOKEN"] = "" }), "prod", 1, red, "[!] CLOUDFLARE_TUNNEL_TOKEN is empty"},
 		{"no .env", nil, "dev", 1, red, "[!] .env is missing"},
@@ -141,6 +149,7 @@ func TestPrerequisites(t *testing.T) {
 		{"invalid port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = "70000" }), "dev", 1, red, "[!] GRAFANA_PORT must be a port"},
 		{"reused port", filled(func(env map[string]string) { env["GRAFANA_PORT"] = env["SHORTENER_PORT"] }), "dev", 1, red, "reuses port " + exampleEnv(t)["SHORTENER_PORT"]},
 		{"missing Grafana password", filled(func(env map[string]string) { env["GRAFANA_ADMIN_PASSWD"] = "" }), "dev", 1, red, "Set GRAFANA_ADMIN_PASSWD in .env"},
+		{"missing PostgreSQL password", filled(func(env map[string]string) { env["DB_PASSWD"] = "" }), "dev", 1, red, "Set DB_PASSWD in .env"},
 		{"missing Redis password", filled(func(env map[string]string) { env["REDIS_PASSWD"] = "" }), "dev", 1, red, "Set REDIS_PASSWD in .env"},
 	}
 
