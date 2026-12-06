@@ -1,8 +1,11 @@
 package link_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,7 +43,7 @@ func (cache cacheHook) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
 	}
 }
 
-func serve(suffix string, cache cacheHook, cloudflare bool) *httptest.ResponseRecorder {
+func serve(req *http.Request, cache cacheHook, cloudflare bool) *httptest.ResponseRecorder {
 	client := redis.NewClient(&redis.Options{})
 	defer client.Close()
 	client.AddHook(cache)
@@ -51,8 +54,7 @@ func serve(suffix string, cache cacheHook, cloudflare bool) *httptest.ResponseRe
 		RedisClient: client,
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/"+suffix, nil)
-	req.SetPathValue("link", suffix)
+	req.SetPathValue("link", strings.TrimPrefix(req.URL.Path, "/"))
 	rec := httptest.NewRecorder()
 	srv.HandleLink(rec, req)
 	return rec
@@ -68,7 +70,8 @@ func TestHandleLinkRedirectFromCache(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cache := cacheHook{"known": target}
-			rec := serve("known", cache, tt.cloudflare)
+			req := httptest.NewRequest(http.MethodGet, "/known", nil)
+			rec := serve(req, cache, tt.cloudflare)
 
 			// Permanent redirects get cached by clients, so later clicks would skip telemetry.
 			if rec.Code != http.StatusFound && rec.Code != http.StatusTemporaryRedirect {
@@ -82,6 +85,52 @@ func TestHandleLinkRedirectFromCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleLinkLogsRequestMetadata(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	req := httptest.NewRequest(http.MethodGet, "/known", nil)
+	req.RemoteAddr = "192.0.2.10:12345"
+	req.Header.Set("User-Agent", "test agent")
+	req.Header.Set("Accept-Language", "pl")
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Referer", "https://example.com/page")
+	req.Header.Set("Origin", "https://example.com")
+	serve(req, cacheHook{"known": target}, false)
+
+	if strings.Contains(logs.String(), "192.0.2.10") {
+		t.Error("logs contain the raw client IP address")
+	}
+	for line := range strings.Lines(logs.String()) {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry["msg"] != "request metadata" {
+			continue
+		}
+		for key, want := range map[string]string{
+			"level":             "DEBUG",
+			"user_agent":        "test agent",
+			"accepted_language": "pl",
+			"accepted_encoding": "gzip",
+			"accepted_content":  "text/html",
+			"referer":           "https://example.com/page",
+			"origin":            "https://example.com",
+			"http_version":      "HTTP/1.1",
+		} {
+			if got := entry[key]; got != want {
+				t.Errorf("log field %s = %v, want %q", key, got, want)
+			}
+		}
+		return
+	}
+	t.Fatal("request metadata log is missing")
 }
 
 func TestHandleLinkNotFound(t *testing.T) {
@@ -102,7 +151,8 @@ func TestHandleLinkNotFound(t *testing.T) {
 			if tt.cachedTarget != "" {
 				cache[tt.suffix] = tt.cachedTarget
 			}
-			rec := serve(tt.suffix, cache, false)
+			req := httptest.NewRequest(http.MethodGet, "/"+tt.suffix, nil)
+			rec := serve(req, cache, false)
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("status = %d, want %d", rec.Code, http.StatusNotFound)
 			}

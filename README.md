@@ -125,6 +125,8 @@ flowchart TD
 
 In Grafana, open **Drilldown → Logs**, choose **Show logs** for `shortener`, then open **Fields** and turn on **Extract fields from logs**. Filter by `outcome`, `status_code`, `link`, or the redirect `target`. The `msg` field contains the log message, including the validation reason for invalid links. Startup logs include a `port` field, and error details can appear in the `err` field. New Go `slog` attributes appear as fields once they are present in logs in the selected time range.
 
+Log fields use `snake_case`. After a successful redirect without the Cloudflare tunnel, the `request metadata` debug log includes fields such as `user_agent`, `accepted_language`, and `http_version`.
+
 Loki retains logs for 28 days.
 
 # Deployment

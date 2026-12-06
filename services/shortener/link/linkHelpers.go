@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 )
 
 // targetLookup gets short link target from PostgreSQL database
@@ -29,3 +30,21 @@ func (s *Server) targetLookup(ctx context.Context, link string) (string, error) 
 	}
 	return target.String, rows.Err()
 }
+
+type HeaderSet struct {
+	AcceptLanguage string
+	AcceptEncoding string
+	Accept         string
+}
+
+// parseStandardHeaders gets a set of
+func parseStandardHeaders(r *http.Request) HeaderSet {
+	return HeaderSet{
+		AcceptLanguage: r.Header.Get("Accept-Language"),
+		AcceptEncoding: r.Header.Get("Accept-Encoding"),
+		Accept:         r.Header.Get("Accept"),
+	}
+}
+
+// parseCFHeaders
+// TODO

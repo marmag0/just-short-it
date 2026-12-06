@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/mileusna/useragent"
@@ -86,17 +85,13 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	// 7. Saving telemetry data
 	// 7.1 Gathering data from user's request
 	if s.CfEnable {
-		slog.Debug("Cloudflare tunnel is disabled, no data gathering implemented yet")
+		slog.Debug("request metadata collection for Cloudflare is not implemented yet")
 	} else {
-		// protocol info: r.Header
-
-		var usrAddr string = strings.Split(r.RemoteAddr, ":")[0]
-		slog.Debug("TESTING", "usrAddr", usrAddr)
-
-		var usrAgent string = r.UserAgent()
-		slog.Debug("TESTING", "usrAgent", usrAgent)
-		ua := useragent.Parse(usrAgent)
-		slog.Debug("TESTING",
+		userAgent := r.UserAgent()
+		ua := useragent.Parse(userAgent)
+		hs := parseStandardHeaders(r)
+		slog.Debug("request metadata",
+			"user_agent", userAgent,
 			"browser", ua.Name,
 			"browser_version", ua.Version,
 			"os", ua.OS,
@@ -105,12 +100,12 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 			"desktop", ua.Desktop,
 			"tablet", ua.Tablet,
 			"bot", ua.Bot,
+			"accepted_language", hs.AcceptLanguage,
+			"accepted_encoding", hs.AcceptEncoding,
+			"accepted_content", hs.Accept,
+			"referer", r.Referer(),
+			"origin", r.Header.Get("Origin"),
+			"http_version", r.Proto,
 		)
-
-		var reff string = r.Referer()
-		slog.Debug("TESTING", "reff", reff)
-
-		var httpVer string = r.Proto
-		slog.Debug("TESTING", "httpVer", httpVer)
 	}
 }
