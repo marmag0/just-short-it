@@ -1,99 +1,35 @@
 ---
 name: validate-changes
-description: Reviews the latest changes in this repository - the last commit plus any uncommitted work - for repo integrity, style, and the simplicity principle from AGENTS.md, and runs the configured checks. Use whenever the user asks to validate, review, check, or sanity-check changes, a diff, or the last commit, and before committing or pushing, even if they do not say "code review".
+description: Review changes in just-short-it against AGENTS.md and run the repository checks. Use for requests to review, validate, or sanity-check changes, and before committing or pushing.
 ---
 
 # Validate changes
 
-Read-only review of recent changes against the rules in `AGENTS.md`. Report findings only - do not edit, stage, or commit anything unless the user asks for it afterwards.
+Read `AGENTS.md` from the state under review. Keep the review read-only in the user's checkout. Use the existing test tooling and disposable resources for checks that need services.
 
-## 1. Scope
+## Identify the change
 
-The default scope is the last commit plus uncommitted work. If the user names a ref or range, use it instead of `HEAD~1`.
+- Start with `git status --short --untracked-files=all`. By default, review staged changes with `git diff --cached`, unstaged changes with `git diff`, and the contents of untracked files. Read the resulting files to understand how the changes work together. If the tree is clean, review the last commit against its first parent. For a root commit, use `git show --root --format= HEAD`.
+- Honor an explicit commit, comparison, or path filter. Compare a single commit with its first parent or use `git show --root` for a root commit. Before a commit, review the index. Before a push, check the outgoing commits with `git log <destination>..HEAD` and review `git diff <destination>...HEAD`. Use the local remote-tracking ref that matches the push target. Ask for the base if the destination cannot be determined.
+- Add `--check` to the diff or show command for the chosen scope. For local changes, check both the staged and unstaged diffs. For untracked text files, use `git diff --no-index --check -- /dev/null <path>` and read the diagnostics. Exit status `1` alone can simply mean the files differ. Check newly added lines for the dash convention in `AGENTS.md` as well.
+- Run project checks on the reviewed snapshot. If the index or target commit differs from the checkout, export it into a temporary directory, for example with `git checkout-index` or `git archive`. If that snapshot cannot be tested, record the gap and identify the snapshot used for any checks you did run.
 
-```bash
-git status --short
-git log -1 --stat
-git diff HEAD~1
-```
+## Run the repo checks
 
-- `git diff` does not show untracked files. Read the ones listed by `git status --short` directly.
-- Judge only what the change introduced. Problems in untouched lines go under "Outside scope" in the report.
+- Run `make lint` and `GOFLAGS=-v make test` from the repository root or the exported snapshot. `make lint` covers `gofmt` and `go vet`. Verbose test output shows individual skips even when the suite exits successfully. A short run skips `TestStack`.
+- For Compose, environment, image, and service configuration changes, use the existing `tests/stack` checks. They use `.env.example` values and cover both Compose variants, including the production tunnel profile, service configs, the `shortener` image, and the running dev stack. Some checks need only the Compose client, while container tests need the Docker daemon. Use the test stack and placeholder credentials for local validation.
+- For PostgreSQL migration changes, inspect `up` and `down` against the schema and data they operate on. `TestStack` exercises migration startup and failure handling. The shortener E2E tests create their own schema. On a disposable database, use the repo's dbmate version to apply the migrations, roll back through the changed migrations, and reapply them. Report any migration steps that could not be exercised.
+- Apply the relevant checks from `AGENTS.md` for other paths. Run `sh -n` separately for each changed shell script. Check wording, Markdown structure, and affected links and anchors for docs. For ignore changes, use `git check-ignore` with representative ignored and tracked paths.
 
-## 2. Rules
+## Review the change
 
-Read `AGENTS.md` in full before judging. It is the source of truth and it evolves, so this skill does not copy its rules. For each changed file, read enough of the file and its neighbors to judge whether the change matches the existing style.
+- Read the surrounding code, callers, and tests. Prioritize user-visible regressions, failure paths, and unnecessary complexity. Review naming, layout, comments, and `.gitkeep` use against `AGENTS.md` and nearby files.
+- When wiring changes, follow the affected setting, service, or command through both Compose files, `.env.example`, scripts, tests, and docs as applicable. Check for accidentally tracked secrets and generated files. Omit secret values from the report.
+- When redirect or telemetry paths change, check that redirects stay temporary (`302` or `307`) and that changes to telemetry delivery keep it off the redirect's critical path. Follow client IP data through logging, storage, and event publishing. Apply the raw IP and HMAC-SHA256 rules from `AGENTS.md` to the paths under review.
 
-## 3. Checks
+## Report
 
-Always run `git diff --check HEAD~1`, then the checks that the "Validation" section of `AGENTS.md` prescribes for the changed paths.
+State the reviewed scope and give a verdict of `changes required`, `incomplete`, or `passed`. Use `changes required` for confirmed issues that need a fix, and `incomplete` when a relevant check could not establish the result. List any verification gaps with either verdict.
 
-A check that cannot run (missing Makefile target, tool not installed, service not created yet) is "not run" - neither a pass nor a finding. Report it with the reason and do not install tools or create targets to make it run.
-
-`[complete here: checks not covered by AGENTS.md, e.g. Docker Compose config or migration validation]`
-
-## 4. Review
-
-**Integrity** - the repo stays coherent after the change:
-
-- New and moved paths fit "Architecture and repository layout" in `AGENTS.md`, or the change updates that section.
-- Things that must move together do: a new env variable has an `.env.example` entry, a new service appears in `docker-compose.yml` and the docs, a renamed Makefile target is renamed where it is referenced.
-- No secrets, populated `.env` files, or generated artifacts are tracked, and `.gitkeep` files follow the rule.
-- No user-written comment was deleted, except a TODO that the change implements.
-- The change does only what it claims, with no unrelated edits riding along.
-- Redirects stay temporary (`307`/`302`). A permanent redirect is cached by clients, so later clicks silently skip telemetry.
-- `[complete here: telemetry invariants once the telemetry design exists, e.g. events every redirect must emit]`
-
-**Style** - back every finding with the quoted `AGENTS.md` rule:
-
-- Conventions for the file type from "Code style and formatting conventions".
-- Non-ASCII dashes in added lines (check untracked files the same way):
-  ```bash
-  git diff HEAD~1 | grep -e $'^+.*\xe2\x80\x93' -e $'^+.*\xe2\x80\x94'
-  ```
-- Where `AGENTS.md` is silent, consistency with neighboring files.
-- Do not restate what a linter already reported - point to the check output instead.
-- `[complete here: commit message convention, if one is adopted]`
-
-**Simplicity** - for each added piece ask what would break if it were removed:
-
-- Abstractions with a single caller, wrappers, options nothing reads, features nothing requested.
-- Boilerplate and comments that restate the code.
-- Dependencies or tooling config added where the defaults would do.
-
-Name the simpler alternative concretely instead of a general "simplify this".
-
-## 5. Verify
-
-Before reporting, re-check each finding against the actual file, not only the diff hunk: the line is right, the change introduced it, and you can quote the broken rule or name what concretely breaks. Drop anything that fails this. A false positive costs more trust than a missed nit.
-
-## 6. Report
-
-Use this template and omit empty sections:
-
-```markdown
-## Validation: <range>
-
-**Verdict:** pass | pass with fixes | fail
-
-### Checks
-- `<command>` - pass | fail | not run (<reason>)
-
-### Findings
-
-#### Blocking
-- `path:line` - what is wrong. Rule: "<quoted rule>". Fix: <concrete fix>.
-
-#### Should fix
-
-#### Nit
-
-### Outside scope
-- <pre-existing issue noticed along the way>
-```
-
-- **Blocking**: a failing check, broken behavior, a tracked secret, a deleted user comment, a broken layout or out-of-sync file. Any of these makes the verdict `fail`.
-- **Should fix**: a clear `AGENTS.md` rule violation or unjustified complexity. These make it `pass with fixes`.
-- **Nit**: optional polish. Never affects the verdict.
-
-If there are no findings, say so in one line and still list the checks.
+- Lead with confirmed findings in order of impact. For each, cite `path:line`, explain what breaks or which repo rule applies, and give a concrete fix. Check the finding against the full file and the diff before reporting it.
+- List each check by command and outcome. Name relevant skipped tests and their reasons. If a failure might predate the change, compare with the baseline when practical. Report confirmed pre-existing issues separately and state when attribution is still uncertain.
