@@ -4,7 +4,7 @@
 
 - Project brief: a high-efficiency link shortener monorepo with no frontend, focused on telemetry and data gathering. Links are managed from a CLI over an HTTP API. Short links use custom user-defined suffixes (e.g. `/{custom_suffix}`) and temporary HTTP redirects (`307`/`302`) to ensure all clicks trigger telemetry collection. Telemetry is passive (request headers, Cloudflare geolocation headers, and Client Hints, no JavaScript) and stored in ClickHouse. `[complete here: final telemetry data points and ClickHouse schema]`
 - Privacy: client IP addresses are never stored or logged raw. `shortener` replaces them with a keyed hash (HMAC-SHA256) before a click event leaves the process.
-- Planned stack: Go for the backend services and the CLI, PostgreSQL for links and API keys, Redis for URL caching and buffering click events (Redis Streams), ClickHouse for click analytics, Grafana for visualization, Loki for service logs collected by Grafana Alloy, dbmate for database migrations, Cloudflare with a `cloudflared` tunnel in front, and Docker with Docker Compose for orchestration on a single VPS.
+- Planned stack: Go for the backend services and the CLI, PostgreSQL for links and API keys, Redis for URL caching and buffering click events (Redis Streams), ClickHouse for click analytics, Grafana for visualization, Loki for service logs, Tempo for traces, Grafana Alloy for logs and trace collection, dbmate for database migrations, Cloudflare with a `cloudflared` tunnel in front, and Docker with Docker Compose for orchestration on a single VPS.
 - Development environment: VS Code on macOS, Windows, and Linux. `.gitignore` should cover generated artifacts from the stack and development environments, as well as local secret files.
 
 ## Working rules
@@ -66,11 +66,11 @@
   - `services/db/migrations/`: `dbmate` SQL migrations for PostgreSQL.
   - `services/db/clickhouse/migrations/`: `dbmate` SQL migrations for click events.
   - Schema snapshot generation is disabled (no `schema.sql`).
-- `services/grafana/`, `services/loki/`, `services/alloy/`: Observability stack configuration, mounted read-only into the containers. `services/grafana/provisioning/` configures the Loki datasource and Logs Drilldown. Like `services/db/`, these are not Go services and do not follow the `cmd/` and `deploy/` convention.
+- `services/grafana/`, `services/loki/`, `services/tempo/`, `services/alloy/`: Observability stack configuration, mounted read-only into the containers. `services/grafana/provisioning/` configures Loki, Tempo and Logs Drilldown. Like `services/db/`, these are not Go services and do not follow the `cmd/` and `deploy/` convention.
 - `tests/`: All automated tests, grouped by service:
   - `tests/<service>/<package>/`: Unit tests of `services/<service>/<package>/` in the external test package `<package>_test`.
   - `tests/<service>/e2e/`: End-to-end tests that build the service binary, run it, and send it HTTP requests.
-  - `tests/stack/`: Tests of both Compose configurations (ports come from `.env`), the Loki and Alloy configurations, the `shortener` image, the `scripts/` and `Makefile` flags, and the running dev stack. Tests that need Docker are skipped when it is unavailable.
+  - `tests/stack/`: Tests of both Compose configurations (ports come from `.env`), the Loki, Tempo and Alloy configurations, the `shortener` image, the `scripts/` and `Makefile` flags, and the running dev stack. Tests that need Docker are skipped when it is unavailable.
   - Tests reach only exported names of non-`main` packages, so testable logic lives outside `cmd/`.
 - `.agents/skills/`: Agent skills shared by Codex and Claude Code, one directory per skill (`<skill>/SKILL.md`):
   - Codex reads `.agents/skills/` directly. This is the only place to edit skills.
@@ -87,7 +87,8 @@
   - `telemetry`: Click event ingestion worker (`services/telemetry/deploy/Dockerfile`).
   - `grafana`: Metrics and telemetry visualization dashboards.
   - `loki`: Log storage for container logs.
-  - `alloy`: Collector that ships container logs from its Compose project to Loki.
+  - `tempo`: Trace storage queried by Grafana.
+  - `alloy`: Collector that ships container logs from its Compose project to Loki and forwards OTLP traces to Tempo.
   - Extension point: Additional telemetry sinks or services.
 - `go.mod`: The only Go module (`github.com/marmag0/just-short-it`), shared by all services, the CLI, and the tests.
 - `scripts/`: Deployment helpers. They log with `[*]` (step), `[+]` (ok), `[!]` (error), and `[i]` (recommendation), and end with a red, yellow, or green summary that lists the errors and recommendations. Pass `dev` or `prod` as the first argument. `prod` enables the `tunnel` profile.

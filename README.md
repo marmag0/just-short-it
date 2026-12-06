@@ -30,8 +30,11 @@ flowchart TD
         telemetry -->|"batch insert"| ch[(ClickHouse)]
         grafana[Grafana] -->|"queries"| ch
         shortener -->|"container logs"| alloy[Alloy]
+        shortener -->|"OTLP traces (planned)"| alloy
         alloy -->|"logs"| loki[(Loki)]
+        alloy -->|"traces"| tempo[(Tempo)]
         grafana -->|"queries"| loki
+        grafana -->|"queries"| tempo
     end
 
     classDef external fill:#f6f8fa,stroke:#8c959f,color:#1f2328
@@ -39,7 +42,7 @@ flowchart TD
     classDef storage fill:#fff8c5,stroke:#9a6700,color:#3b2300
     class visitor,cli,cf external
     class tunnel,shortener,telemetry,grafana,alloy service
-    class cache,stream,pg,ch,loki storage
+    class cache,stream,pg,ch,loki,tempo storage
     style vps fill:none,stroke:#8c959f,stroke-dasharray: 5 5
     style redis fill:none,stroke:#9a6700
 ```
@@ -56,9 +59,10 @@ flowchart TD
 | PostgreSQL        | Links and API keys, the source of truth                                                             |
 | Redis             | Link cache, click counters, and the click event stream that buffers telemetry                       |
 | ClickHouse        | Click events for analytics                                                                          |
-| Grafana           | Dashboards and Logs Drilldown for Loki logs                                                        |
+| Grafana           | Dashboards, Logs Drilldown for Loki, and trace exploration for Tempo                                |
 | Loki              | Container logs of the services                                                                      |
-| Alloy             | Collects container logs and forwards them to Loki                                                   |
+| Tempo             | Distributed traces                                                                                  |
+| Alloy             | Forwards container logs to Loki and OTLP traces to Tempo                                            |
 | dbmate            | Migrations for PostgreSQL and ClickHouse                                                            |
 
 ## Redirect path
@@ -129,6 +133,10 @@ Log fields use `snake_case`. After a successful redirect without the Cloudflare 
 
 Loki retains logs for 28 days.
 
+Alloy receives traces over OTLP/HTTP and forwards them to Tempo, which retains them for 28 days. In Grafana, open **Explore** and select **Tempo** to look up a trace.
+
+Compose passes `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` from `.env` to `shortener`. This is the base URL for an OTLP/HTTP exporter, which appends `/v1/traces` when it sends spans. Shortener instrumentation is pending. The OTLP listener is available within Compose.
+
 # Deployment
 
 Copy `.env.example` to `.env` and fill it in. Set `DB_NAME`, `DB_USER` and `DB_PASSWD` before the first PostgreSQL start. Set `REDIS_PASSWD` and `GRAFANA_ADMIN_PASSWD` in both environments. Production requires passwords that differ from the examples and a Cloudflare tunnel token.
@@ -144,4 +152,4 @@ Development uses `docker-compose.dev.yml` and the `just-short-it-dev` Compose pr
 
 To run both projects on one host, use separate checkouts with different host ports in each `.env`.
 
-When upgrading a deployment that includes Tempo, stop it with its old Compose configuration using `make down` for dev or `make down ENV=prod` for production. Then pull the new revision and run `make dev` or `make prod`. This removes the old Tempo container and reloads the Loki and Grafana configuration while preserving named volumes.
+When updating an existing deployment, add `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` to `.env` before starting the new stack. After the update, restart Grafana with `docker compose -f docker-compose.dev.yml restart grafana` or `docker compose -f docker-compose.prod.yml restart grafana` to load the Tempo data source.

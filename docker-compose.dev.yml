@@ -24,10 +24,12 @@ services:
       REDIS_URL: redis:6379
       REDIS_PASSWD: ${REDIS_PASSWD:?Set REDIS_PASSWD in .env}
       CF_ENABLED: ${CF_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:?Set OTEL_EXPORTER_OTLP_ENDPOINT in .env}
     ports:
       - "127.0.0.1:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}:${SHORTENER_PORT:?Set SHORTENER_PORT in .env}"
     networks:
       - db
+      - observability
     labels:
       observability.logs: "true"
     logging: *default-logging
@@ -133,6 +135,7 @@ services:
     logging: *default-logging
     depends_on:
       - loki
+      - tempo
 
   # ----- observability stack - LOKI -----
   loki:
@@ -145,6 +148,19 @@ services:
     volumes:
       - ./services/loki/config.yml:/etc/loki/config.yml:ro
       - loki-data:/loki
+    logging: *default-logging
+
+  # ----- observability stack - TEMPO -----
+  tempo:
+    image: grafana/tempo:3.1.1
+    hostname: tempo
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/config.yml"]
+    networks:
+      - observability
+    volumes:
+      - ./services/tempo/config.yml:/etc/tempo/config.yml:ro
+      - tempo-data:/var/tempo
     logging: *default-logging
 
   # ----- observability stack - ALLOY -----
@@ -170,12 +186,14 @@ services:
     logging: *default-logging
     depends_on:
       - loki
+      - tempo
 
 volumes:
   db-data:
   redis-data:
   grafana-data:
   loki-data:
+  tempo-data:
   alloy-data:
 networks:
   db:

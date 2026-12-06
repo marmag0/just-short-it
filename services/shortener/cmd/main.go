@@ -16,13 +16,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Demo purposes only (for now)
-var linkDb map[string]string = map[string]string{
-	"test1":     "https://akamai.com",
-	"test2":     "agh.edu.pl",
-	"cyberwave": "https://cyberwave.agh.edu.pl",
-}
-
 func main() {
 	// Logger definition
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{

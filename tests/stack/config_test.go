@@ -163,9 +163,6 @@ func TestComposeProjects(t *testing.T) {
 			if _, ok := c.Services["cloudflared"]; ok != tt.tunnel {
 				t.Errorf("cloudflared present = %t, want %t", ok, tt.tunnel)
 			}
-			if _, ok := c.Services["tempo"]; ok {
-				t.Error("Tempo is still configured")
-			}
 			if got := c.Services["alloy"].Environment["ALLOY_COMPOSE_PROJECT"]; got != tt.project {
 				t.Errorf("Alloy collects project %q, want %q", got, tt.project)
 			}
@@ -178,6 +175,41 @@ func TestComposePortsFromEnv(t *testing.T) {
 
 	for _, stack := range []string{"dev", "prod"} {
 		t.Run(stack, func(t *testing.T) { checkComposePorts(t, stack) })
+	}
+}
+
+func TestComposeTracing(t *testing.T) {
+	requireCompose(t)
+
+	const endpoint = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	for _, stack := range []string{"dev", "prod"} {
+		t.Run(stack, func(t *testing.T) {
+			env := exampleEnv(t)
+			env[endpoint] = "http://alloy:4318/custom"
+			services := config(t, stack, env).Services
+			if got := services["shortener"].Environment[endpoint]; got != env[endpoint] {
+				t.Errorf("%s = %q, want %q", endpoint, got, env[endpoint])
+			}
+			for _, name := range []string{"shortener", "alloy", "grafana", "loki", "tempo"} {
+				if _, ok := services[name].Networks["observability"]; !ok {
+					t.Errorf("%s must join the observability network", name)
+				}
+			}
+			if len(services["tempo"].Ports) != 0 {
+				t.Error("Tempo must not publish host ports")
+			}
+			for _, port := range services["alloy"].Ports {
+				if port.Published != env["ALLOY_UI_PORT"] {
+					t.Errorf("Alloy publishes unexpected port %s", port.Published)
+				}
+			}
+
+			delete(env, endpoint)
+			out, err := compose(t, stack, env, "config", "--quiet").CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "Set "+endpoint+" in .env") {
+				t.Errorf("config with missing %s: %v\n%s", endpoint, err, out)
+			}
+		})
 	}
 }
 
@@ -312,6 +344,7 @@ func TestServiceConfigs(t *testing.T) {
 	}{
 		{"loki", "services/loki/config.yml", []string{"-config.file=/config", "-verify-config"}},
 		{"alloy", "services/alloy/config.alloy", []string{"validate", "/config"}},
+		{"tempo", "services/tempo/config.yml", []string{"-config.file=/config", "-config.verify=true"}},
 	}
 
 	for _, tt := range tests {
