@@ -1,10 +1,14 @@
 package link
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/mileusna/useragent"
@@ -27,7 +31,7 @@ type Server struct {
 
 func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	link := r.PathValue("link")
-	fullLink := s.Base + "/" + link
+	fullLink := strings.TrimRight(s.Base, "/") + "/" + link
 
 	tracer := s.Tracer
 	if tracer == nil {
@@ -44,20 +48,36 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 			semconv.HTTPRequestMethodKey.String(r.Method),
 		),
 	)
+	logger := slog.Default().With("link", fullLink)
+	if spanContext := span.SpanContext(); spanContext.IsValid() {
+		logger = logger.With("trace_id", spanContext.TraceID().String())
+	} else {
+		logger = logger.With("request_id", rand.Text())
+	}
 	statusCode := http.StatusNotFound
 
 	// Record the final HTTP status and end the span on every return
 	defer func() {
-		span.SetAttributes(semconv.HTTPResponseStatusCode(statusCode))
-		if statusCode >= http.StatusInternalServerError {
+		failure := recover()
+		if failure == nil {
+			span.SetAttributes(semconv.HTTPResponseStatusCode(statusCode))
+			if statusCode >= http.StatusInternalServerError {
+				span.SetStatus(codes.Error, "")
+			}
+		} else if failure != http.ErrAbortHandler {
 			span.SetStatus(codes.Error, "")
+			logger.ErrorContext(ctx, "HTTP handler panicked", "panic_type", fmt.Sprintf("%T", failure), "stack", string(debug.Stack()))
 		}
 		span.End()
+
+		if failure != nil {
+			panic(http.ErrAbortHandler)
+		}
 	}()
 
 	// 1. Initial short link format validation
 	if ok, reason := InitialLinkValid(link); !ok {
-		slog.Error("invalid short link: "+reason, "outcome", "invalid_short_link", "status_code", http.StatusNotFound, "link", fullLink)
+		logger.InfoContext(ctx, "invalid short link: "+reason, "outcome", "invalid_short_link", "status_code", http.StatusNotFound)
 		http.NotFound(w, r)
 		return
 	}
@@ -70,14 +90,14 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	val, err := s.RedisClient.GetEx(cacheCtx, link, time.Hour).Result()
 	switch {
 	case errors.Is(err, redis.Nil):
-		slog.Debug("cache miss", "link", link)
+		logger.DebugContext(ctx, "cache miss")
 	case err != nil:
 		cacheSpan.SetStatus(codes.Error, "")
-		slog.Warn("cache retrieval failed due to an error", "link", link, "err", err.Error())
+		logger.WarnContext(ctx, "cache retrieval failed due to an error", "err", err.Error())
 	case val == "":
-		slog.Warn("cache value is an empty string, omitting", "link", link)
+		logger.WarnContext(ctx, "cache value is an empty string, omitting")
 	default:
-		slog.Debug("cache hit", "link", link)
+		logger.DebugContext(ctx, "cache hit")
 		cached = true
 	}
 	cacheSpan.SetAttributes(attribute.Bool("cache.hit", cached))
@@ -95,13 +115,13 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		}
 		dbSpan.End()
 		if errors.Is(err, sql.ErrNoRows) {
-			slog.Error("short link doesn't exist", "outcome", "non_exist", "status_code", http.StatusNotFound, "link", fullLink)
+			logger.InfoContext(ctx, "short link doesn't exist", "outcome", "non_exist", "status_code", http.StatusNotFound)
 			http.NotFound(w, r)
 			return
 		}
 		if err != nil {
 			statusCode = http.StatusInternalServerError
-			slog.Error("short link lookup failed", "outcome", "lookup_failed", "status_code", http.StatusInternalServerError, "link", fullLink, "err", err.Error())
+			logger.ErrorContext(ctx, "short link lookup failed", "outcome", "lookup_failed", "status_code", http.StatusInternalServerError, "err", err.Error())
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -109,7 +129,7 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Extra target link validation
 	if ok, reason := ValidateURL(target); !ok {
-		slog.Error("invalid target link: "+reason, "outcome", "invalid_target_link", "status_code", http.StatusNotFound, "link", fullLink, "target", target)
+		logger.WarnContext(ctx, "invalid target link: "+reason, "outcome", "invalid_target_link", "status_code", http.StatusNotFound, "target", target)
 		http.NotFound(w, r)
 		return
 	}
@@ -117,7 +137,7 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	// 5. Redirecting to target URL
 	statusCode = http.StatusFound
 	http.Redirect(w, r, target, http.StatusFound)
-	slog.Info("redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target)
+	logger.InfoContext(ctx, "redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "target", target)
 
 	// 6. Updating Redis cache entry <-- caching time to be defined
 	if !cached {
@@ -130,21 +150,21 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		}
 		cacheSpan.End()
 		if err != nil {
-			slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
+			logger.WarnContext(ctx, "caching failed due to an error", "target", target, "err", err.Error())
 		} else {
-			slog.Debug("link successfully cached", "link", fullLink, "target", target)
+			logger.DebugContext(ctx, "link successfully cached", "target", target)
 		}
 	}
 
 	// 7. Saving telemetry data
 	// 7.1 Gathering data from user's request
 	if s.CfEnable {
-		slog.Debug("request metadata collection for Cloudflare is not implemented yet")
+		logger.DebugContext(ctx, "request metadata collection for Cloudflare is not implemented yet")
 	} else {
 		userAgent := r.UserAgent()
 		ua := useragent.Parse(userAgent)
 		hs := parseStandardHeaders(r)
-		slog.Debug("request metadata",
+		logger.DebugContext(ctx, "request metadata",
 			"user_agent", userAgent,
 			"browser", ua.Name,
 			"browser_version", ua.Version,

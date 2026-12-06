@@ -14,7 +14,14 @@ import (
 	"github.com/marmag0/just-short-it/services/shortener/link"
 	"github.com/marmag0/just-short-it/services/shortener/shared"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
 )
+
+type otelErrorLogger struct{}
+
+func (otelErrorLogger) Handle(err error) {
+	slog.Warn("OpenTelemetry error", "err", err.Error())
+}
 
 func main() {
 	// Logger definition
@@ -27,6 +34,7 @@ func main() {
 			return attr
 		},
 	})))
+	otel.SetErrorHandler(otelErrorLogger{})
 
 	// Getting environment variables
 	port := shared.MustGetEnv("SHORTENER_PORT")

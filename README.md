@@ -131,6 +131,8 @@ In Grafana, open **Drilldown → Logs**, choose **Show logs** for `shortener`, t
 
 Log fields use `snake_case`. After a successful redirect without the Cloudflare tunnel, the `request metadata` debug log includes fields such as `user_agent`, `accepted_language`, and `http_version`.
 
+Logs for a handled redirect request include the full short link in `link` and share the same `trace_id`. In **Explore** with **Loki** selected, open a log entry and select **View trace** to open its trace in Tempo. From the request span in Tempo, select **Related logs** to find the matching entries. If tracing cannot create a trace ID, request logs share a `request_id` that you can filter on in Loki. Cache activity is logged at `DEBUG`, successful redirects and ordinary `404` responses at `INFO`, Redis failures and invalid stored targets at `WARN`, and PostgreSQL lookup failures at `ERROR`.
+
 Loki retains logs for 28 days.
 
 Alloy receives traces over OTLP/HTTP and forwards them to Tempo, which retains them for 28 days. In Grafana, open **Explore**, select **Tempo**, and run the TraceQL query `{ resource.service.name = "shortener" }`. The request span shows the HTTP status. Expand it to see the Redis cache lookup and, on a cache miss, the PostgreSQL lookup and cache write for a successful redirect. Spans omit link URLs and client data.
