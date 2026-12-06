@@ -120,18 +120,12 @@ func TestStack(t *testing.T) {
 	env["GRAFANA_ADMIN_PASSWD"] = "stack-test-password"
 	const project = "just-short-it-test"
 
-	otlpPort := freePort(t)
-	override := filepath.Join(t.TempDir(), "compose.yml")
-	yaml := fmt.Sprintf("services:\n  alloy:\n    ports:\n      - %q\n", "127.0.0.1:"+otlpPort+":4318")
-	if err := os.WriteFile(override, []byte(yaml), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
-		compose(t, "dev", env, "-p", project, "-f", override, "down", "--volumes", "--rmi", "local").Run()
+		compose(t, "dev", env, "-p", project, "down", "--volumes", "--rmi", "local").Run()
 	})
 	// Start Shortener before Alloy so it is available during Docker discovery.
 	run(t, compose(t, "dev", env, "-p", project, "up", "--detach", "--build", "shortener"))
-	run(t, compose(t, "dev", env, "-p", project, "-f", override, "up", "--detach"))
+	run(t, compose(t, "dev", env, "-p", project, "up", "--detach"))
 
 	local := func(key string) string {
 		return "http://127.0.0.1:" + env[key]
@@ -167,24 +161,44 @@ func TestStack(t *testing.T) {
 			return err
 		})
 
-		const traceID = "9a7f323c6abb4688a076f976245c1b19"
-		const spanName = "stack test span"
-		now := time.Now()
-		payload := fmt.Sprintf(`{"resourceSpans":[{"scopeSpans":[{"spans":[{
-			"traceId":%q,"spanId":"b920f0581c3e4287","name":%q,
-			"startTimeUnixNano":"%d","endTimeUnixNano":"%d"
-		}]}]}]}`, traceID, spanName, now.Add(-time.Millisecond).UnixNano(), now.UnixNano())
-		eventually(t, "OTLP span accepted by Alloy", func() error {
-			_, err := body(http.Post("http://127.0.0.1:"+otlpPort+"/v1/traces", "application/json", strings.NewReader(payload)))
-			return err
-		})
-		eventually(t, "Tempo trace through Grafana", func() error {
-			b, err := body(grafana(proxy + "/api/v2/traces/" + traceID))
+		eventually(t, "shortener redirect", func() error {
+			resp, err := noRedirect.Get(local("SHORTENER_PORT") + "/" + demoLink)
 			if err != nil {
 				return err
 			}
-			if !strings.Contains(string(b), spanName) {
-				return fmt.Errorf("trace %s is missing span %q", traceID, spanName)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusFound {
+				return fmt.Errorf("status = %d, want %d", resp.StatusCode, http.StatusFound)
+			}
+			return nil
+		})
+
+		query := url.Values{"q": {`{ resource.service.name = "shortener" && span:name = "SELECT links" }`}}
+		eventually(t, "shortener trace through Grafana", func() error {
+			b, err := body(grafana(proxy + "/api/search?" + query.Encode()))
+			if err != nil {
+				return err
+			}
+			var result struct {
+				Traces []struct {
+					TraceID string `json:"traceID"`
+				}
+			}
+			if err := json.Unmarshal(b, &result); err != nil {
+				return err
+			}
+			if len(result.Traces) == 0 {
+				return errors.New("no shortener cache miss trace found")
+			}
+			traceID := result.Traces[0].TraceID
+			b, err = body(grafana(proxy + "/api/v2/traces/" + traceID))
+			if err != nil {
+				return err
+			}
+			for _, name := range []string{"GET /{link}", "GETEX", "SELECT links", "SET"} {
+				if !strings.Contains(string(b), strconv.Quote(name)) {
+					return fmt.Errorf("trace %s is missing span %q", traceID, name)
+				}
 			}
 			return nil
 		})

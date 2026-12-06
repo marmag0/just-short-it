@@ -30,7 +30,7 @@ flowchart TD
         telemetry -->|"batch insert"| ch[(ClickHouse)]
         grafana[Grafana] -->|"queries"| ch
         shortener -->|"container logs"| alloy[Alloy]
-        shortener -->|"OTLP traces (planned)"| alloy
+        shortener -->|"OTLP traces"| alloy
         alloy -->|"logs"| loki[(Loki)]
         alloy -->|"traces"| tempo[(Tempo)]
         grafana -->|"queries"| loki
@@ -133,9 +133,9 @@ Log fields use `snake_case`. After a successful redirect without the Cloudflare 
 
 Loki retains logs for 28 days.
 
-Alloy receives traces over OTLP/HTTP and forwards them to Tempo, which retains them for 28 days. In Grafana, open **Explore** and select **Tempo** to look up a trace.
+Alloy receives traces over OTLP/HTTP and forwards them to Tempo, which retains them for 28 days. In Grafana, open **Explore**, select **Tempo**, and run the TraceQL query `{ resource.service.name = "shortener" }`. The request span shows the HTTP status. Expand it to see the Redis cache lookup and, on a cache miss, the PostgreSQL lookup and cache write for a successful redirect. Spans omit link URLs and client data.
 
-Compose passes `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` from `.env` to `shortener`. This is the base URL for an OTLP/HTTP exporter, which appends `/v1/traces` when it sends spans. Shortener instrumentation is pending. The OTLP listener is available within Compose.
+Compose passes `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` from `.env` to `shortener`. The shortener appends `/v1/traces` to this base URL and exports spans in batches in the background. The Alloy listener is available within Compose. Set `OTEL_EXPORTER_OTLP_ENDPOINT` in the environment when running the binary directly.
 
 # Deployment
 

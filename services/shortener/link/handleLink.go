@@ -9,6 +9,11 @@ import (
 
 	"github.com/mileusna/useragent"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 type Server struct {
@@ -16,13 +21,39 @@ type Server struct {
 	CfEnable    bool
 	RedisClient *redis.Client
 	DBClient    *sql.DB
+	Tracer      trace.Tracer
 	// further args in future
 }
 
 func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	link := r.PathValue("link")
 	fullLink := s.Base + "/" + link
-	ctx := r.Context()
+
+	tracer := s.Tracer
+	if tracer == nil {
+		tracer = noop.Tracer{}
+	}
+
+	// Request span - parent of the Redis and PostgreSQL spans
+	ctx, span := tracer.Start(
+		r.Context(),
+		r.Method+" /{link}",
+		trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(
+			semconv.HTTPRoute("/{link}"),
+			semconv.HTTPRequestMethodKey.String(r.Method),
+		),
+	)
+	statusCode := http.StatusNotFound
+
+	// Record the final HTTP status and end the span on every return
+	defer func() {
+		span.SetAttributes(semconv.HTTPResponseStatusCode(statusCode))
+		if statusCode >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, "")
+		}
+		span.End()
+	}()
 
 	// 1. Initial short link format validation
 	if ok, reason := InitialLinkValid(link); !ok {
@@ -33,11 +64,15 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Checking if short link exists in Redis cache <-- caching time to be defined
 	var cached bool = false
-	val, err := s.RedisClient.GetEx(ctx, link, time.Hour).Result()
+	// Redis cache lookup span
+	cacheCtx, cacheSpan := tracer.Start(ctx, "GETEX", trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(semconv.DBSystemNameRedis, semconv.DBOperationName("GETEX")))
+	val, err := s.RedisClient.GetEx(cacheCtx, link, time.Hour).Result()
 	switch {
 	case errors.Is(err, redis.Nil):
 		slog.Debug("cache miss", "link", link)
 	case err != nil:
+		cacheSpan.SetStatus(codes.Error, "")
 		slog.Warn("cache retrieval failed due to an error", "link", link, "err", err.Error())
 	case val == "":
 		slog.Warn("cache value is an empty string, omitting", "link", link)
@@ -45,17 +80,27 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 		slog.Debug("cache hit", "link", link)
 		cached = true
 	}
+	cacheSpan.SetAttributes(attribute.Bool("cache.hit", cached))
+	cacheSpan.End()
 
 	// 3. Checking if short link exists in PostgreSQL database
 	target := val
 	if !cached {
-		target, err = s.targetLookup(ctx, link)
+		// PostgreSQL lookup span on a cache miss
+		dbCtx, dbSpan := tracer.Start(ctx, "SELECT links", trace.WithSpanKind(trace.SpanKindClient),
+			trace.WithAttributes(semconv.DBSystemNamePostgreSQL, semconv.DBOperationName("SELECT")))
+		target, err = s.targetLookup(dbCtx, link)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			dbSpan.SetStatus(codes.Error, "")
+		}
+		dbSpan.End()
 		if errors.Is(err, sql.ErrNoRows) {
 			slog.Error("short link doesn't exist", "outcome", "non_exist", "status_code", http.StatusNotFound, "link", fullLink)
 			http.NotFound(w, r)
 			return
 		}
 		if err != nil {
+			statusCode = http.StatusInternalServerError
 			slog.Error("short link lookup failed", "outcome", "lookup_failed", "status_code", http.StatusInternalServerError, "link", fullLink, "err", err.Error())
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
@@ -70,12 +115,21 @@ func (s *Server) HandleLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Redirecting to target URL
+	statusCode = http.StatusFound
 	http.Redirect(w, r, target, http.StatusFound)
 	slog.Info("redirected successfully", "outcome", "redirected", "status_code", http.StatusFound, "link", fullLink, "target", target)
 
 	// 6. Updating Redis cache entry <-- caching time to be defined
 	if !cached {
-		if err := s.RedisClient.Set(ctx, link, target, time.Hour).Err(); err != nil {
+		// Redis cache write span after a redirect on a cache miss
+		cacheCtx, cacheSpan := tracer.Start(ctx, "SET", trace.WithSpanKind(trace.SpanKindClient),
+			trace.WithAttributes(semconv.DBSystemNameRedis, semconv.DBOperationName("SET")))
+		err := s.RedisClient.Set(cacheCtx, link, target, time.Hour).Err()
+		if err != nil {
+			cacheSpan.SetStatus(codes.Error, "")
+		}
+		cacheSpan.End()
+		if err != nil {
 			slog.Warn("caching failed due to an error", "link", fullLink, "target", target, "err", err.Error())
 		} else {
 			slog.Debug("link successfully cached", "link", fullLink, "target", target)

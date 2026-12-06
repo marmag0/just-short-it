@@ -34,6 +34,8 @@ func main() {
 
 	base := shared.MustGetEnv("BASE_URL")
 
+	otelEndpoint := shared.MustGetEnv("OTEL_EXPORTER_OTLP_ENDPOINT")
+
 	redisAddr := shared.MustGetEnv("REDIS_URL")
 	redisPassword := shared.MustGetEnv("REDIS_PASSWD")
 
@@ -86,6 +88,13 @@ func main() {
 	}
 	slog.Info("Redis connectivity check successful")
 
+	tracerProvider, err := shared.NewTracerProvider(ctx, otelEndpoint)
+	if err != nil {
+		slog.Warn("failed to initialize tracing", "err", err.Error())
+	} else {
+		srv.Tracer = tracerProvider.Tracer("shortener")
+	}
+
 	// Server handling process
 	go func() {
 		slog.Info("starting server", "port", port)
@@ -95,6 +104,7 @@ func main() {
 		}
 	}()
 
+	// Shutdown sequence
 	<-ctx.Done()
 	slog.Info("shutting down server gracefully")
 
@@ -104,6 +114,14 @@ func main() {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		slog.Error("forced server shutdown", "err", err.Error())
 		os.Exit(1)
+	}
+
+	if tracerProvider != nil {
+		traceCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := tracerProvider.Shutdown(traceCtx); err != nil {
+			slog.Warn("failed to shut down tracing", "err", err.Error())
+		}
+		cancel()
 	}
 
 	if err := shared.DB.Close(); err != nil {
