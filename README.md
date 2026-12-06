@@ -1,10 +1,10 @@
 # just-short-it
 
-This project is a highly efficient link shortener designed with focus on telemetry and data gathering, so you can get a real insight into it's performance and usage data.
+A fast link shortener with built-in request logging and tracing.
 
-# Architecture
+## Architecture
 
-Visitors only ever see a redirect. The diagram shows the planned production stack on a single VPS with Docker Compose behind Cloudflare.
+The production stack runs on a single VPS with Docker Compose behind Cloudflare.
 
 ```mermaid
 ---
@@ -15,143 +15,93 @@ config:
 ---
 flowchart TD
     visitor[Visitor] -->|"GET /{suffix}"| cf[Cloudflare Tunnel]
-    cli[CLI] -->|"HTTPS + API key"| cf
+    cli[CLI] -.->|"planned HTTPS API"| cf
     cf --> tunnel[cloudflared]
-    subgraph vps["VPS - Docker Compose"]
+    subgraph vps["VPS"]
         tunnel --> shortener["shortener (Go)"]
-        subgraph redis["Redis"]
-            cache[(link cache)]
-            stream[(click stream)]
-        end
-        shortener -->|"link lookup"| cache
-        shortener -->|"click events"| stream
-        shortener -->|"links, API keys"| pg[(PostgreSQL)]
-        stream -->|"click events"| telemetry["telemetry (Go)"]
-        telemetry -->|"batch insert"| ch[(ClickHouse)]
-        grafana[Grafana] -->|"queries"| ch
-        shortener -->|"container logs"| alloy[Alloy]
-        shortener -->|"OTLP traces"| alloy
+        shortener -->|"link cache"| redis[(Redis)]
+        shortener -->|"link lookup on cache miss"| pg[(PostgreSQL)]
+        shortener -->|"logs and OTLP traces"| alloy[Alloy]
         alloy -->|"logs"| loki[(Loki)]
         alloy -->|"traces"| tempo[(Tempo)]
-        grafana -->|"queries"| loki
-        grafana -->|"queries"| tempo
+        loki --> grafana[Grafana]
+        tempo --> grafana
     end
 
     classDef external fill:#f6f8fa,stroke:#8c959f,color:#1f2328
     classDef service fill:#ddf4ff,stroke:#0969da,color:#0a3069
     classDef storage fill:#fff8c5,stroke:#9a6700,color:#3b2300
     class visitor,cli,cf external
-    class tunnel,shortener,telemetry,grafana,alloy service
-    class cache,stream,pg,ch,loki,tempo storage
+    class tunnel,shortener,grafana,alloy service
+    class redis,pg,loki,tempo storage
     style vps fill:none,stroke:#8c959f,stroke-dasharray: 5 5
-    style redis fill:none,stroke:#9a6700
 ```
 
 ## Components
 
-| Component         | Role                                                                                                |
-| ----------------- | --------------------------------------------------------------------------------------------------- |
-| Cloudflare Tunnel | TLS, DDoS protection, client IP and geolocation headers                                             |
-| `cloudflared`     | Tunnel from Cloudflare to the VPS, so no inbound ports are open                                     |
-| `shortener`       | Go service with public redirects and the link management API on separate listeners and hostnames    |
-| `telemetry`       | Go worker that reads click events from Redis, enriches them, and batch-inserts them into ClickHouse |
-| `cli`             | Go CLI to create, list, edit, and disable links, and to generate QR codes locally                   |
-| PostgreSQL        | Links and API keys, the source of truth                                                             |
-| Redis             | Link cache, click counters, and the click event stream that buffers telemetry                       |
-| ClickHouse        | Click events for analytics                                                                          |
-| Grafana           | Dashboards, Logs Drilldown for Loki, and trace exploration for Tempo                                |
-| Loki              | Container logs of the services                                                                      |
-| Tempo             | Distributed traces                                                                                  |
-| Alloy             | Forwards container logs to Loki and OTLP traces to Tempo                                            |
-| dbmate            | Migrations for PostgreSQL and ClickHouse                                                            |
+| Component         | Role                                                              |
+| ----------------- | ----------------------------------------------------------------- |
+| Cloudflare Tunnel | TLS and DDoS protection                                           |
+| `cloudflared`     | Connects the VPS to Cloudflare without opening inbound ports      |
+| `shortener`       | Go service that resolves short links and redirects visitors       |
+| `cli`             | Planned Go CLI for managing links and generating QR codes locally |
+| PostgreSQL        | Source of truth for links                                         |
+| Redis             | Link cache                                                        |
+| Grafana           | Reads logs from Loki and traces from Tempo                        |
+| Loki              | Container logs                                                    |
+| Tempo             | Distributed traces                                                |
+| Alloy             | Sends container logs to Loki and OTLP traces to Tempo             |
+| dbmate            | Applies PostgreSQL migrations                                     |
 
 ## Redirect path
 
-1. `shortener` looks the suffix up in Redis and falls back to PostgreSQL, filling the cache on a successful lookup.
-2. It answers `302` for valid links and `404` for unknown suffixes or invalid targets.
+1. `shortener` looks up the suffix in Redis and queries PostgreSQL on a cache miss.
+2. It returns `302` for a valid link, `404` for an invalid suffix, unknown link, or invalid target, and `500` if the database lookup fails.
+3. After a successful redirect on a cache miss, it caches the target in Redis.
 
-The planned redirect flow uses `307` with `Cache-Control: no-store`, caches unknown suffixes briefly, and returns `410` for expired or disabled links.
+The planned redirect flow uses `307` with `Cache-Control: no-store`, briefly caches unknown suffixes, and returns `410` for expired or disabled links.
 
-## Planned link management
+## Link Management
 
-- Links will be managed from the CLI or directly over the HTTP API.
-- Each person has their own API key. Only its SHA-256 hash is stored. The first key is created with a subcommand of the `shortener` binary.
-- Suffixes are user-defined and normalized to lowercase.
-- A link can have an expiry date and a click limit, and can be edited or disabled. Both invalidate its cache entry.
+- Links will be managed through the CLI or directly through the HTTP API, including the BFF API.
+- The management API and public redirects will use separate listeners and hostnames.
+- Each user will have an API key. The service will store only its SHA-256 hash in PostgreSQL. A `shortener` subcommand will create the first key.
+- Users will choose their own suffixes. The service will normalize them to lowercase.
+- Links can have an expiry date and a click limit. Editing or disabling a link invalidates its cache entry.
 
 ## Telemetry
 
-Request data collection currently writes debug logs. Compose defaults `CF_ENABLED` to `false` in both environments. With `CF_ENABLED=true`, the shortener skips debug collection. Reading Cloudflare request headers is pending.
-
-Planned collection is passive, with no JavaScript and no interstitial page. The shortener will queue click events in memory for Redis Streams, and the `telemetry` worker will write them to ClickHouse. Events will wait in Redis if ClickHouse is unavailable.
-
-- Network: country, region, city, timezone, and ASN.
-- Device: User-Agent parsed into device type, OS, and browser.
-- Client Hints (`Accept-CH` with `Critical-CH`, Chromium only): device model, platform version, architecture, viewport width, DPR, memory, and connection type.
-- Context: `Referer`, `Accept-Language`, `Sec-Fetch-*`, and HTTP method.
-- Bots and link preview crawlers are flagged so they do not inflate the statistics.
-- Operational: handling time and lookup source (Redis or PostgreSQL) in the same event.
-
-The planned event pipeline uses an HMAC-SHA256 keyed by a secret from `.env` in place of the client IP address.
+- `CF_ENABLED=false` is the Compose default in both environments. After a successful redirect, `shortener` logs request metadata at `DEBUG`, including browser, OS, device and bot flags, referrer, and HTTP version.
+- `CF_ENABLED=true` skips standard request metadata collection. Cloudflare header support is planned.
 
 ## Observability
 
-A Compose service opts in to log collection with the `observability.logs: "true"` label. The shortener emits `DEBUG`, `INFO`, `WARN`, and `ERROR` logs to Docker. Alloy reads logs from the Docker socket for its own Compose project and forwards them to Loki with the `service_name` and `project` labels.
+- Alloy collects Docker logs from services with `observability.logs: "true"` in its Compose project. It labels the logs with `service_name` and `project` before sending them to Loki.
+- `shortener` sends traces to Alloy in batches over OTLP/HTTP. It appends `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT`. Set this variable in the environment when running the binary directly.
+- Loki and Tempo retain data for 28 days.
 
-```mermaid
----
-config:
-  flowchart:
-    nodeSpacing: 30
-    rankSpacing: 40
----
-flowchart TD
-    shortener["shortener<br/>observability.logs=true"] -->|"stdout, stderr"| docker["Docker Engine<br/>json-file logs"]
-    subgraph alloy["Alloy"]
-        discovery["discovery.docker<br/>labelled containers"]
-        relabel["discovery.relabel<br/>service_name, project"]
-        source["loki.source.docker<br/>log streams"]
-        write["loki.write"]
-    end
-    docker -->|"docker.sock"| discovery
-    discovery --> relabel --> source --> write
-    write -->|"logs"| loki[(Loki)]
-    grafana[Grafana] -->|"LogQL"| loki
+### Logs
 
-    classDef service fill:#ddf4ff,stroke:#0969da,color:#0a3069
-    classDef storage fill:#fff8c5,stroke:#9a6700,color:#3b2300
-    classDef step fill:#f6f8fa,stroke:#8c959f,color:#1f2328
-    class shortener,grafana service
-    class loki storage
-    class docker,discovery,relabel,source,write step
-    style alloy fill:none,stroke:#0969da
-```
+- In Grafana, go to **Drilldown → Logs**, select **Show logs** for `shortener`, and enable **Fields → Extract fields from logs**.
+- Filter by `outcome`, `status_code`, `link`, or `target`. Fields use `snake_case`. Read `msg` for the log message and `err` for error details.
+- Cache activity is logged at `DEBUG`, redirects and ordinary `404` responses at `INFO`, Redis failures and invalid stored targets at `WARN`, and PostgreSQL lookup failures at `ERROR`.
+- In **Explore → Loki**, select **View trace** on a request log to open its trace. Request logs share a `trace_id` or fall back to `request_id` when no trace ID is available.
 
-In Grafana, open **Drilldown → Logs**, choose **Show logs** for `shortener`, then open **Fields** and turn on **Extract fields from logs**. Filter by `outcome`, `status_code`, `link`, or the redirect `target`. The `msg` field contains the log message, including the validation reason for invalid links. Startup logs include a `port` field, and error details can appear in the `err` field. New Go `slog` attributes appear as fields once they are present in logs in the selected time range.
+### Traces
 
-Log fields use `snake_case`. After a successful redirect without the Cloudflare tunnel, the `request metadata` debug log includes fields such as `user_agent`, `accepted_language`, and `http_version`.
+- In **Explore → Tempo**, run `{ resource.service.name = "shortener" }`.
+- The request span shows the HTTP status. Expand it to see the Redis lookup and any PostgreSQL lookup or cache write. Spans omit link URLs and client data.
+- Select **Related logs** on the request span to open the matching Loki entries.
 
-Logs for a handled redirect request include the full short link in `link` and share the same `trace_id`. In **Explore** with **Loki** selected, open a log entry and select **View trace** to open its trace in Tempo. From the request span in Tempo, select **Related logs** to find the matching entries. If tracing cannot create a trace ID, request logs share a `request_id` that you can filter on in Loki. Cache activity is logged at `DEBUG`, successful redirects and ordinary `404` responses at `INFO`, Redis failures and invalid stored targets at `WARN`, and PostgreSQL lookup failures at `ERROR`.
+## Deployment
 
-Loki retains logs for 28 days.
-
-Alloy receives traces over OTLP/HTTP and forwards them to Tempo, which retains them for 28 days. In Grafana, open **Explore**, select **Tempo**, and run the TraceQL query `{ resource.service.name = "shortener" }`. The request span shows the HTTP status. Expand it to see the Redis cache lookup and, on a cache miss, the PostgreSQL lookup and cache write for a successful redirect. Spans omit link URLs and client data.
-
-Compose passes `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` from `.env` to `shortener`. The shortener appends `/v1/traces` to this base URL and exports spans in batches in the background. The Alloy listener is available within Compose. Set `OTEL_EXPORTER_OTLP_ENDPOINT` in the environment when running the binary directly.
-
-# Deployment
-
-Copy `.env.example` to `.env` and fill it in. Set `DB_NAME`, `DB_USER` and `DB_PASSWD` before the first PostgreSQL start. Set `REDIS_PASSWD` and `GRAFANA_ADMIN_PASSWD` in both environments. Production requires passwords that differ from the examples and a Cloudflare tunnel token.
-
-| Development   | Production             | Role                                                                   |
-| ------------- | ---------------------- | ---------------------------------------------------------------------- |
-| `make dev`    | `make prod`            | Checks prerequisites, applies PostgreSQL migrations and starts the stack |
-| `make status` | `make status ENV=prod` | Checks the stack, database health and migration result                   |
-| `make update` | `make update ENV=prod` | Pulls the latest commit and deploys it with migrations                   |
-| `make down`   | `make down ENV=prod`   | Stops the stack. Add `VOLUME=1` to also remove its volumes              |
-
-Development uses `docker-compose.dev.yml` and the `just-short-it-dev` Compose project. Production uses `docker-compose.prod.yml` and keeps the `just-short-it` project and its existing volumes. Production commands include the `cloudflared` tunnel. Use `ENV=prod` in place of `TUNNEL=1` for `status` and `update`.
-
-To run both projects on one host, use separate checkouts with different host ports in each `.env`.
-
-When updating an existing deployment, add `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` to `.env` before starting the new stack. After the update, restart Grafana with `docker compose -f docker-compose.dev.yml restart grafana` or `docker compose -f docker-compose.prod.yml restart grafana` to load the Tempo data source.
+1. **Configure.** Copy `.env.example` to `.env`.
+   - Set `DB_NAME`, `DB_USER`, and `DB_PASSWD` before PostgreSQL starts for the first time. Set `REDIS_PASSWD` and `GRAFANA_ADMIN_PASSWD` in both environments.
+   - For production, replace the example passwords and set `CLOUDFLARE_TUNNEL_TOKEN`.
+   - To run both stacks on one host, use separate checkouts and distinct host ports in each `.env`.
+2. **Start.** Run `make dev` for `just-short-it-dev` or `make prod` for `just-short-it`. Both check prerequisites and apply PostgreSQL migrations. Production also starts `cloudflared` and uses the existing `just-short-it` volumes.
+3. **Check.** Run `make status` for development or `make status ENV=prod` for production to check the services, database health, and migration result.
+4. **Update.** Run `make update` or `make update ENV=prod` to pull the latest commit and redeploy with migrations.
+   - If the deployment predates Tempo, add `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318` to `.env` before updating.
+   - After that upgrade, restart Grafana to load the Tempo data source. Run `docker compose -f docker-compose.dev.yml restart grafana` for development or `docker compose -f docker-compose.prod.yml restart grafana` for production.
+5. **Stop.** Run `make down` or `make down ENV=prod`. Add `VOLUME=1` to also delete the selected stack's volumes.
