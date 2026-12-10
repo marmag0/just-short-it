@@ -25,10 +25,10 @@ func NewOTLPExporter(ctx context.Context, endpoint string) (sdktrace.SpanExporte
 	return exporter, nil
 }
 
-func NewTracerProvider(ctx context.Context, endpoint string) (*sdktrace.TracerProvider, error) {
+func NewTracerProvider(ctx context.Context, serviceName, endpoint string) (*sdktrace.TracerProvider, error) {
 	res, err := resource.Merge(
 		resource.Default(),
-		resource.NewWithAttributes(semconv.SchemaURL, semconv.ServiceName("shortener")),
+		resource.NewWithAttributes(semconv.SchemaURL, semconv.ServiceName(serviceName)),
 	)
 	if err != nil {
 		return nil, err

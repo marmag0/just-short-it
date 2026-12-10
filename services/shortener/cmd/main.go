@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/marmag0/just-short-it/internal/shared"
 	"github.com/marmag0/just-short-it/services/shortener/link"
-	"github.com/marmag0/just-short-it/services/shortener/shared"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
 )
@@ -96,7 +96,7 @@ func main() {
 	}
 	slog.Info("Redis connectivity check successful")
 
-	tracerProvider, err := shared.NewTracerProvider(ctx, otelEndpoint)
+	tracerProvider, err := shared.NewTracerProvider(ctx, "shortener", otelEndpoint)
 	if err != nil {
 		slog.Warn("failed to initialize tracing", "err", err.Error())
 	} else {
