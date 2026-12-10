@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -167,8 +168,14 @@ func serviceEnv(t *testing.T) ([]string, *redis.Client) {
 	t.Cleanup(func() { rdb.Close() })
 	waitReady(t, "Redis", func(ctx context.Context) error { return rdb.Ping(ctx).Err() })
 
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(collector.Close)
+
 	return append(os.Environ(), "BASE_URL=https://example.com", "REDIS_URL="+redisAddr, "REDIS_PASSWD="+redisPassword,
-		"DB_ADDR="+dbAddr, "DB_NAME="+dbName, "DB_USER="+dbUser, "DB_PASSWD="+dbPassword), rdb
+		"DB_ADDR="+dbAddr, "DB_NAME="+dbName, "DB_USER="+dbUser, "DB_PASSWD="+dbPassword, "CF_ENABLED=false",
+		"OTEL_EXPORTER_OTLP_ENDPOINT="+collector.URL), rdb
 }
 
 type server struct {
@@ -456,9 +463,9 @@ func TestInvalidPort(t *testing.T) {
 }
 
 func TestMissingServiceConfig(t *testing.T) {
-	for _, key := range []string{"REDIS_URL", "REDIS_PASSWD", "DB_NAME", "DB_USER", "DB_PASSWD"} {
+	for _, key := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "REDIS_URL", "REDIS_PASSWD", "DB_NAME", "DB_USER", "DB_PASSWD"} {
 		t.Run(key, func(t *testing.T) {
-			env := append(os.Environ(), "SHORTENER_PORT=8080", "BASE_URL=https://example.com",
+			env := append(os.Environ(), "SHORTENER_PORT=8080", "BASE_URL=https://example.com", "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318",
 				"REDIS_URL=127.0.0.1:6379", "REDIS_PASSWD=unused", "DB_NAME=test", "DB_USER=test", "DB_PASSWD=unused", key+"=")
 			failToStart(t, t.TempDir(), env, key+" is not set")
 		})

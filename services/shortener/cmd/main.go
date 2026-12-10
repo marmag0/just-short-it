@@ -11,16 +11,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/marmag0/just-short-it/internal/shared"
 	"github.com/marmag0/just-short-it/services/shortener/link"
-	"github.com/marmag0/just-short-it/services/shortener/shared"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
 )
 
-// Demo purposes only (for now)
-var linkDb map[string]string = map[string]string{
-	"test1":     "https://akamai.com",
-	"test2":     "agh.edu.pl",
-	"cyberwave": "https://cyberwave.agh.edu.pl",
+type otelErrorLogger struct{}
+
+func (otelErrorLogger) Handle(err error) {
+	slog.Warn("OpenTelemetry error", "err", err.Error())
 }
 
 func main() {
@@ -34,12 +34,15 @@ func main() {
 			return attr
 		},
 	})))
+	otel.SetErrorHandler(otelErrorLogger{})
 
 	// Getting environment variables
 	port := shared.MustGetEnv("SHORTENER_PORT")
 	addr := fmt.Sprintf(":%s", port)
 
 	base := shared.MustGetEnv("BASE_URL")
+
+	otelEndpoint := shared.MustGetEnv("OTEL_EXPORTER_OTLP_ENDPOINT")
 
 	redisAddr := shared.MustGetEnv("REDIS_URL")
 	redisPassword := shared.MustGetEnv("REDIS_PASSWD")
@@ -60,10 +63,16 @@ func main() {
 
 	shared.DBInit(dbAddr, dbName, dbUser, dbPasswd)
 
+	cfEnable := false
+	enable := shared.MustGetEnv("CF_ENABLED")
+	if enable == "true" {
+		cfEnable = true
+	}
+
 	// Defining server settings
 	srv := &link.Server{
 		Base:        base,
-		Links:       linkDb,
+		CfEnable:    cfEnable,
 		RedisClient: redisClient,
 		DBClient:    shared.DB,
 	}
@@ -87,6 +96,13 @@ func main() {
 	}
 	slog.Info("Redis connectivity check successful")
 
+	tracerProvider, err := shared.NewTracerProvider(ctx, "shortener", otelEndpoint)
+	if err != nil {
+		slog.Warn("failed to initialize tracing", "err", err.Error())
+	} else {
+		srv.Tracer = tracerProvider.Tracer("shortener")
+	}
+
 	// Server handling process
 	go func() {
 		slog.Info("starting server", "port", port)
@@ -96,6 +112,7 @@ func main() {
 		}
 	}()
 
+	// Shutdown sequence
 	<-ctx.Done()
 	slog.Info("shutting down server gracefully")
 
@@ -105,6 +122,14 @@ func main() {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		slog.Error("forced server shutdown", "err", err.Error())
 		os.Exit(1)
+	}
+
+	if tracerProvider != nil {
+		traceCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := tracerProvider.Shutdown(traceCtx); err != nil {
+			slog.Warn("failed to shut down tracing", "err", err.Error())
+		}
+		cancel()
 	}
 
 	if err := shared.DB.Close(); err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,6 +104,123 @@ func checkLogLine(line, message string, wantKeys ...string) error {
 	return nil
 }
 
+func queryLoki(grafana func(string) (*http.Response, error), filter string) ([]string, error) {
+	query := url.Values{"query": {filter}}
+	b, err := body(grafana("/api/datasources/proxy/uid/loki/loki/api/v1/query_range?" + query.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Data struct {
+			Result []struct {
+				Values [][]json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(b, &result); err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, stream := range result.Data.Result {
+		for _, entry := range stream.Values {
+			if len(entry) < 2 {
+				return nil, fmt.Errorf("unexpected Loki entry: %v", entry)
+			}
+			var line string
+			if err := json.Unmarshal(entry[1], &line); err != nil {
+				return nil, err
+			}
+			lines = append(lines, line)
+		}
+	}
+	return lines, nil
+}
+
+func readDatasource(t *testing.T, grafana func(string) (*http.Response, error), uid string, config any) {
+	t.Helper()
+	b, err := body(grafana("/api/datasources/uid/" + uid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, config); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkTraceLogLinks(t *testing.T, grafana func(string) (*http.Response, error), traceID, shortLink string) {
+	t.Helper()
+	var tempo struct {
+		JSONData struct {
+			TracesToLogsV2 struct {
+				DatasourceUID string
+				CustomQuery   bool
+				Query         string
+				Tags          []struct{ Key, Value string }
+			}
+		}
+	}
+	var loki struct {
+		JSONData struct {
+			DerivedFields []struct {
+				DatasourceUID   string
+				MatcherRegex    string
+				URL             string
+				URLDisplayLabel string
+			}
+		}
+	}
+	readDatasource(t, grafana, "tempo", &tempo)
+	readDatasource(t, grafana, "loki", &loki)
+
+	traceToLogs := tempo.JSONData.TracesToLogsV2
+	if !traceToLogs.CustomQuery || traceToLogs.DatasourceUID != "loki" || len(traceToLogs.Tags) != 1 ||
+		traceToLogs.Tags[0].Key != "service.name" || traceToLogs.Tags[0].Value != "service_name" {
+		t.Fatalf("unexpected Tempo-to-Loki settings: %+v", traceToLogs)
+	}
+	if len(loki.JSONData.DerivedFields) != 1 {
+		t.Fatalf("expected one Loki derived field, got %v", loki.JSONData.DerivedFields)
+	}
+	derivedField := loki.JSONData.DerivedFields[0]
+	if derivedField.DatasourceUID != "tempo" || derivedField.URL != "${__value.raw}" || derivedField.URLDisplayLabel != "View trace" {
+		t.Fatalf("unexpected Loki-to-Tempo settings: %+v", derivedField)
+	}
+	matcher, err := regexp.Compile(derivedField.MatcherRegex)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	filter := strings.NewReplacer("${__tags}", `service_name="shortener"`, "${__trace.traceId}", traceID).Replace(traceToLogs.Query)
+	eventually(t, "request logs for the Tempo trace", func() error {
+		lines, err := queryLoki(grafana, filter)
+		if err != nil {
+			return err
+		}
+		var messages []string
+		for _, line := range lines {
+			match := matcher.FindStringSubmatch(line)
+			if len(match) != 2 || match[1] != traceID {
+				return fmt.Errorf("Loki field did not resolve to trace %q for %s", traceID, line)
+			}
+			var entry struct {
+				Message string `json:"msg"`
+				Link    string
+			}
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				return err
+			}
+			if entry.Link != shortLink {
+				return fmt.Errorf("log link = %q, want %q", entry.Link, shortLink)
+			}
+			messages = append(messages, entry.Message)
+		}
+		slices.Sort(messages)
+		if want := []string{"cache miss", "link successfully cached", "redirected successfully", "request metadata"}; !slices.Equal(messages, want) {
+			return fmt.Errorf("logs for trace %s = %v, want %v", traceID, messages, want)
+		}
+		return nil
+	})
+}
+
 func TestStack(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starting the whole stack is slow")
@@ -154,6 +272,58 @@ func TestStack(t *testing.T) {
 		return err
 	})
 
+	t.Run("Tempo trace", func(t *testing.T) {
+		const proxy = "/api/datasources/proxy/uid/tempo"
+		eventually(t, "Tempo readiness through Grafana", func() error {
+			_, err := body(grafana(proxy + "/ready"))
+			return err
+		})
+
+		eventually(t, "shortener redirect", func() error {
+			resp, err := noRedirect.Get(local("SHORTENER_PORT") + "/" + demoLink)
+			if err != nil {
+				return err
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusFound {
+				return fmt.Errorf("status = %d, want %d", resp.StatusCode, http.StatusFound)
+			}
+			return nil
+		})
+
+		query := url.Values{"q": {`{ resource.service.name = "shortener" && span:name = "SELECT links" }`}}
+		var traceID string
+		eventually(t, "shortener trace through Grafana", func() error {
+			b, err := body(grafana(proxy + "/api/search?" + query.Encode()))
+			if err != nil {
+				return err
+			}
+			var result struct {
+				Traces []struct {
+					TraceID string `json:"traceID"`
+				}
+			}
+			if err := json.Unmarshal(b, &result); err != nil {
+				return err
+			}
+			if len(result.Traces) == 0 {
+				return errors.New("no shortener cache miss trace found")
+			}
+			traceID = result.Traces[0].TraceID
+			b, err = body(grafana(proxy + "/api/v2/traces/" + traceID))
+			if err != nil {
+				return err
+			}
+			for _, name := range []string{"GET /{link}", "GETEX", "SELECT links", "SET"} {
+				if !strings.Contains(string(b), strconv.Quote(name)) {
+					return fmt.Errorf("trace %s is missing span %q", traceID, name)
+				}
+			}
+			return nil
+		})
+		checkTraceLogLinks(t, grafana, traceID, strings.TrimRight(env["BASE_URL"], "/")+"/"+demoLink)
+	})
+
 	eventually(t, "Logs Drilldown enabled", func() error {
 		b, err := body(grafana("/api/plugins/grafana-lokiexplore-app/settings"))
 		if err != nil {
@@ -172,34 +342,14 @@ func TestStack(t *testing.T) {
 	})
 
 	checkLoki := func(filter, msg string, keys ...string) error {
-		query := url.Values{"query": {filter}}
-		b, err := body(grafana("/api/datasources/proxy/uid/loki/loki/api/v1/query_range?" + query.Encode()))
+		lines, err := queryLoki(grafana, filter)
 		if err != nil {
 			return err
 		}
-		var r struct {
-			Data struct {
-				Result []struct {
-					Values [][]json.RawMessage
-				}
-			}
+		if len(lines) == 0 {
+			return fmt.Errorf("no log matches %s", filter)
 		}
-		if err := json.Unmarshal(b, &r); err != nil {
-			return err
-		}
-		for _, stream := range r.Data.Result {
-			for _, entry := range stream.Values {
-				if len(entry) < 2 {
-					return fmt.Errorf("unexpected Loki entry: %v", entry)
-				}
-				var line string
-				if err := json.Unmarshal(entry[1], &line); err != nil {
-					return err
-				}
-				return checkLogLine(line, msg, keys...)
-			}
-		}
-		return fmt.Errorf("no log matches %s", filter)
+		return checkLogLine(lines[0], msg, keys...)
 	}
 
 	selector := fmt.Sprintf(`{service_name="shortener", project=%q} | json`, project)
@@ -233,9 +383,9 @@ func TestStack(t *testing.T) {
 				return nil
 			})
 
-			filter := selector + fmt.Sprintf(` | outcome=%q | status_code=%q | link=~%q`,
-				tt.outcome, strconv.Itoa(tt.status), ".*/"+tt.link)
-			keys := []string{"time", "level", "msg", "outcome", "status_code", "link"}
+			filter := selector + fmt.Sprintf(` | level="INFO" | outcome=%q | status_code=%q | link=%q`,
+				tt.outcome, strconv.Itoa(tt.status), strings.TrimRight(env["BASE_URL"], "/")+"/"+tt.link)
+			keys := []string{"time", "level", "msg", "link", "trace_id", "outcome", "status_code"}
 			if tt.target != "" {
 				filter += fmt.Sprintf(" | target=%q", tt.target)
 				keys = append(keys, "target")
@@ -255,7 +405,7 @@ func TestStack(t *testing.T) {
 	}
 
 	eventually(t, "shortener debug log in Loki", func() error {
-		return checkLoki(selector+` | level="DEBUG" | msg="cache miss"`, "cache miss", "time", "level", "msg", "link")
+		return checkLoki(selector+` | level="DEBUG" | msg="cache miss"`, "cache miss", "time", "level", "msg", "link", "trace_id")
 	})
 
 	t.Run("PostgreSQL migrations", func(t *testing.T) {

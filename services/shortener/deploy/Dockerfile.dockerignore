@@ -1,4 +1,5 @@
 *
 !go.mod
 !go.sum
+!internal/shared/
 !services/shortener/
